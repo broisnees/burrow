@@ -7,15 +7,18 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,32 +58,76 @@ fun PinnedRow(repo: AppRepository, apps: List<AppEntry>, rules: Rules, onOpen: (
     val b00m = LocalContext.current.applicationContext as B00mApp
     val pinned by b00m.prefs.pinned.collectAsStateWithLifecycle()
     val usage by b00m.usage.today.collectAsStateWithLifecycle()
-    LaunchedEffect(pinned.isEmpty()) { if (pinned.isEmpty() && usage == null) b00m.usage.refresh() }
+    val week by b00m.usage.week.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        if (usage == null) b00m.usage.refresh()
+        if (week == null) b00m.usage.refreshWeek()
+    }
 
     val byPkg = remember(apps) { apps.associateBy { it.pkg } }
-    val pinnedApps = remember(pinned, byPkg) { pinned.asReversed().mapNotNull(byPkg::get) }
-    val frequent = remember(pinnedApps.isEmpty(), usage, byPkg) {
-        if (pinnedApps.isNotEmpty()) emptyList()
-        else usage.orEmpty().entries.asSequence()
-            .filter { (pkg, u) -> u.foregroundMs > 60_000 && pkg in byPkg && pkg != "com.b00m.guard" }
-            .sortedByDescending { it.value.foregroundMs }.take(8).mapNotNull { byPkg[it.key] }.toList()
+    // Ranked by the week's screen time (the Wellbeing data) plus today, so the row is steady day to day.
+    // Pinned apps have their own list section on Home, so they leave this row. O(apps used), once per change.
+    val shown = remember(usage, week, byPkg, pinned) {
+        val skip = pinned.toHashSet().apply { add("com.b00m.guard") }
+        val score = HashMap<String, Long>()
+        week.orEmpty().forEach { day -> day.apps.forEach { (pkg, ms) -> score.merge(pkg, ms, Long::plus) } }
+        // The week's last day is today; only add today's live numbers when the week isn't loaded yet.
+        if (week == null) usage.orEmpty().forEach { (pkg, u) -> score.merge(pkg, u.foregroundMs, Long::plus) }
+        score.entries.asSequence()
+            .filter { (pkg, ms) -> ms > 60_000 && pkg in byPkg && pkg !in skip }
+            .sortedByDescending { it.value }.take(FREQUENT_COUNT).mapNotNull { byPkg[it.key] }.toList()
     }
-    val shown = pinnedApps.ifEmpty { frequent }
     if (shown.isEmpty()) return
 
     Column(Modifier.padding(top = 4.dp)) {
-        SectionHeader(if (pinnedApps.isEmpty()) "Frequent · long-press to pin" else "Pinned", pinnedApps.size.takeIf { it > 0 })
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(shown, key = { it.pkg }) { app -> PinnedTile(repo, app, rules, onOpen, onAction) }
+        SectionHeader(if (pinned.isEmpty()) "Frequent · long-press to pin" else "Frequent")
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            val gap = 8.dp
+            val columns = tileColumns(maxWidth.value, LocalDensity.current.fontScale)
+            val stride = (maxWidth + gap) / columns
+            val pages = (shown.size + columns - 1) / columns
+            val pager = rememberPagerState { pages }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HorizontalPager(state = pager, pageSpacing = gap, modifier = Modifier.fillMaxWidth()) { page ->
+                    val start = page * columns
+                    val count = (shown.size - start).coerceIn(0, columns)
+                    val inset = stride * (columns - count) / 2
+                    Row(Modifier.fillMaxWidth().padding(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        repeat(count) { index ->
+                            PinnedTile(repo, shown[start + index], rules, onOpen, onAction, Modifier.weight(1f))
+                        }
+                    }
+                }
+                if (pages > 7) {
+                    Text("${pager.currentPage + 1} / $pages", style = Type.caption, color = t.foregroundSecondary,
+                        modifier = Modifier.padding(top = 6.dp))
+                } else if (pages > 1) {
+                    Row(Modifier.padding(top = 8.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        repeat(pages) { index ->
+                            val selected = index == pager.currentPage
+                            Box(Modifier.size(if (selected) 14.dp else 5.dp, 5.dp)
+                                .background(if (selected) t.foregroundSecondary else t.border, CircleShape))
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+// Reserve room for a typical nine-character label at the current text scale.
+private const val FREQUENT_COUNT = 9
+
+internal fun tileColumns(widthDp: Float, fontScale: Float): Int {
+    val minimum = 12f + 74f * fontScale.coerceAtLeast(1f)
+    return ((widthDp + 8f) / (minimum + 8f)).toInt().coerceIn(1, 4)
 }
 
 private enum class TileState { Allowed, Blocked, Partial, Paused }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PinnedTile(repo: AppRepository, app: AppEntry, rules: Rules, onOpen: (String) -> Unit, onAction: (AppEntry) -> Unit) {
+private fun PinnedTile(repo: AppRepository, app: AppEntry, rules: Rules, onOpen: (String) -> Unit, onAction: (AppEntry) -> Unit, modifier: Modifier) {
     val t = LocalTokens.current
     val wifi = app.pkg in rules.wifiBlocked
     val data = app.pkg in rules.dataBlocked
@@ -97,13 +144,12 @@ private fun PinnedTile(repo: AppRepository, app: AppEntry, rules: Rules, onOpen:
         TileState.Allowed -> "Online" to t.foregroundSecondary
     }
     Column(
-        Modifier
-            .width(88.dp)
-            .background(t.groupedCard, RoundedCornerShape(22.dp))
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(t.groupedCard)
             .combinedClickable(onLongClickLabel = "Quick actions", onLongClick = { onAction(app) }) { onOpen(app.pkg) }
-            .padding(top = 14.dp, bottom = 12.dp, start = 6.dp, end = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box {
             AppIcon(repo, app.pkg, 44.dp)
@@ -117,8 +163,10 @@ private fun PinnedTile(repo: AppRepository, app: AppEntry, rules: Rules, onOpen:
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
         Text(app.label, style = Type.footnote, color = t.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        Text(label, style = Type.caption, color = color, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = Type.caption, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -91,6 +91,14 @@ fun HomeScreen(
     var searching by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
     var restrictedOpen by persistedBoolean("home_restricted_open", true)
     var appsOpen by persistedBoolean("home_apps_open", true)
+    var pinnedOpen by persistedBoolean("home_pinned_open", true)
+    val pinned by (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.b00m.guard.B00mApp)
+        .prefs.pinned.collectAsStateWithLifecycle()
+    // Most recently pinned first. Map lookup keeps this O(pinned + apps).
+    val pinnedApps = remember(pinned, apps) {
+        val byPkg = apps.orEmpty().associateBy { it.pkg }
+        pinned.asReversed().mapNotNull(byPkg::get)
+    }
 
     // One O(n) pass, only when its inputs change. n = installed apps (hundreds); well under 1 ms.
     val (restricted, others) = remember(apps, query, filter, rules) {
@@ -162,6 +170,12 @@ fun HomeScreen(
             }
             if (apps == null) {
                 item(key = "loading") { Box(Modifier.padding(12.dp)) { LoadingRows(6) } }
+            }
+            if (pinnedApps.isNotEmpty() && !searching) {
+                item(key = "h-pinned", contentType = "header") {
+                    SectionHeader("Pinned", pinnedApps.size, pinnedOpen) { pinnedOpen = !pinnedOpen }
+                }
+                if (pinnedOpen) appItems(pinnedApps, repo, rules, "p", onOpenApp, onWifi, onData) { actionFor = it }
             }
             if (restricted.isNotEmpty()) {
                 item(key = "h-restricted", contentType = "header") {
