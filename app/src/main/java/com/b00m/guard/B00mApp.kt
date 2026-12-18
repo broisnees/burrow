@@ -21,12 +21,14 @@ class B00mApp : Application() {
     val rootFirewall by lazy { com.b00m.guard.firewall.RootFirewall(this) }
     val guard by lazy { com.b00m.guard.data.NewAppGuard(this) }
     val sleep by lazy { com.b00m.guard.data.SleepMode(this) }
+    val focusLock by lazy { com.b00m.guard.data.FocusLock(this) }
 
     override fun onCreate() {
         super.onCreate()
         rootFirewall.start()
         guard.start()
         sleep.reevaluate()
+        focusLock.start()
     }
 
     /** Android forgets sensor blocks when the phone restarts: put them back once access is there. */
