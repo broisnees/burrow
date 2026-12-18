@@ -87,6 +87,18 @@ fun ActivityScreen(
 ) {
     val t = LocalTokens.current
     val stats by BlockLog.stats.collectAsStateWithLifecycle()
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.b00m.guard.B00mApp
+    val engine by app.prefs.engine.collectAsStateWithLifecycle()
+    val ready by app.rootFirewall.log.ready.collectAsStateWithLifecycle()
+    val active by com.b00m.guard.firewall.FirewallService.active.collectAsStateWithLifecycle()
+    val rules by app.prefs.rules.collectAsStateWithLifecycle()
+    val status = when {
+        !firewallOn -> "Turn on the firewall to log new attempts."
+        !active -> "Waiting for the firewall to connect."
+        engine == com.b00m.guard.data.FirewallEngine.Root && !ready -> "Connecting to the root activity log…"
+        !rules.lockdown && rules.restricted.isEmpty() -> "No active app blocks. Block Wi-Fi or data for an app to see its connection attempts."
+        else -> "Listening for blocked connections. Open a restricted app on the network you blocked."
+    }
     var view by persistedEnum("activity_view", ActivityView.Apps)
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val timeline = remember(stats.events) { bursts(stats.events) }
@@ -107,8 +119,8 @@ fun ActivityScreen(
                             Text(
                                 when {
                                     !firewallOn -> "The firewall is off, so nothing is being blocked"
-                                    stats.apps.isEmpty() -> "blocked attempts since the firewall started"
-                                    else -> "blocked attempts from ${stats.apps.size} ${if (stats.apps.size == 1) "app" else "apps"} since the firewall started"
+                                    stats.apps.isEmpty() -> "blocked attempts this session"
+                                    else -> "blocked attempts from ${stats.apps.size} ${if (stats.apps.size == 1) "app" else "apps"} this session"
                                 },
                                 style = Type.sm, color = t.foregroundSecondary,
                             )
@@ -123,7 +135,7 @@ fun ActivityScreen(
             if (stats.total == 0) {
                 item(key = "empty") {
                     Text(
-                        "Blocked connections show up here, grouped by app. Block an app's Wi-Fi or data, then open it.",
+                        status,
                         style = Type.sm, color = t.foregroundSecondary, modifier = Modifier.padding(20.dp),
                     )
                 }
