@@ -24,9 +24,6 @@ import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.TimeInput
-import androidx.compose.material3.TimePickerDefaults
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,21 +49,22 @@ private val PRESETS = listOf(
 /** Pick a block window: presets first (one tap), custom hours and days on demand. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScheduleSheet(current: Schedule?, onPick: (Schedule?) -> Unit, onDismiss: () -> Unit) {
+fun ScheduleSheet(
+    current: Schedule?, onPick: (Schedule?) -> Unit, onDismiss: () -> Unit,
+    title: String = "Block schedule",
+    subtitle: String = "No internet for this app during these hours.",
+    canRemove: Boolean = true,
+) {
     val t = LocalTokens.current
     val isPreset = current == null || PRESETS.any { it.value == current }
     var custom by remember { mutableStateOf(false) }
-    val from = rememberTimePickerState((current?.start ?: 22 * 60) / 60, (current?.start ?: 0) % 60, is24Hour = true)
-    val to = rememberTimePickerState((current?.end ?: 7 * 60) / 60, (current?.end ?: 0) % 60, is24Hour = true)
+    // Wheels step by 5 minutes; round a stored odd minute to the nearest step.
+    fun step(v: Int) = ((v + 2) / 5 * 5) % (24 * 60)
+    var start by remember { mutableIntStateOf(step(current?.start ?: 22 * 60)) }
+    var end by remember { mutableIntStateOf(step(current?.end ?: 7 * 60)) }
     var days by remember { mutableIntStateOf(current?.days ?: Schedule.ALL_DAYS) }
-    val colors = TimePickerDefaults.colors(
-        timeSelectorSelectedContainerColor = t.update,
-        timeSelectorSelectedContentColor = t.updateForeground,
-        timeSelectorUnselectedContainerColor = t.selected,
-        timeSelectorUnselectedContentColor = t.foreground,
-    )
 
-    Sheet(onDismiss, "Block schedule", "No internet for this app during these hours. The rest of the day follows your normal rules.") { close ->
+    Sheet(onDismiss, title, subtitle) { close ->
         AnimatedContent(custom, transitionSpec = { fadeIn(spring(stiffness = 900f)) togetherWith fadeOut(spring(stiffness = 900f)) }, label = "schedule") { editing ->
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!editing) {
@@ -80,20 +78,34 @@ fun ScheduleSheet(current: Schedule?, onPick: (Schedule?) -> Unit, onDismiss: ()
                             if (!isPreset && current != null) current.label() else "Pick your own times and days", Icons.Rounded.Tune,
                             selected = if (!isPreset) true else null)
                     }
-                    if (current != null) {
+                    if (current != null && canRemove) {
                         SheetGroup {
                             SheetRow("Remove schedule", { close { onPick(null) } }, icon = Icons.Rounded.DeleteOutline, color = t.dangerForeground)
                         }
                     }
                 } else {
                     SheetGroup {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Starts", style = Type.footnote, color = t.foregroundSecondary)
-                            TimeInput(from, colors = colors)
-                            Text("Ends", style = Type.footnote, color = t.foregroundSecondary)
-                            TimeInput(to, colors = colors)
+                        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            for ((name, value, set) in listOf(
+                                Triple("Starts", start) { v: Int -> start = v },
+                                Triple("Ends", end) { v: Int -> end = v },
+                            )) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(name, style = Type.footnote, color = t.foregroundSecondary)
+                                    TimeWheels(value, set)
+                                }
+                            }
                         }
                     }
+                    val span = ((end - start) + 24 * 60) % (24 * 60)
+                    Text(
+                        when {
+                            span == 0 -> "Start and end can't be the same"
+                            else -> "${span / 60} h${if (span % 60 != 0) " ${span % 60} min" else ""}" + if (end <= start) " · ends the next day" else ""
+                        },
+                        style = Type.sm, color = if (span == 0) t.dangerForeground else t.foregroundSecondary,
+                        modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
                     Text("Days", style = Type.footnote, color = t.foregroundSecondary, modifier = Modifier.padding(horizontal = 8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DayOfWeek.entries.forEach { d ->
@@ -110,8 +122,6 @@ fun ScheduleSheet(current: Schedule?, onPick: (Schedule?) -> Unit, onDismiss: ()
                             }
                         }
                     }
-                    val start = from.hour * 60 + from.minute
-                    val end = to.hour * 60 + to.minute
                     SheetButton("Save schedule", { close { onPick(Schedule(start, end, days)) } }, enabled = days != 0 && start != end)
                     SheetButton("Back to presets", { custom = false }, ButtonKind.Neutral)
                 }

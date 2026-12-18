@@ -118,7 +118,7 @@ fun SelectMark(selected: Boolean) {
     val t = LocalTokens.current
     Box(
         Modifier.size(24.dp).then(
-            if (selected) Modifier.background(t.primary, CircleShape) else Modifier.border(2.dp, t.border, CircleShape)
+            if (selected) Modifier.background(t.primary, CircleShape) else Modifier.border(2.dp, t.iconMuted, CircleShape)
         ),
         contentAlignment = Alignment.Center,
     ) {
