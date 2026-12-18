@@ -28,7 +28,8 @@ data class Rules(
     val wifiBlocked: Set<String> = emptySet(),
     val dataBlocked: Set<String> = emptySet(),
     val pauses: Map<String, Long> = emptyMap(),
-    /** Block every app except [lockdownAllow], on every network. */
+    /** Block every app except [lockdownAllow], on every network. [lockdownAllow] is the "Never block" list:
+     *  Lockdown, Focus, schedules and limits all skip those apps. */
     val lockdown: Boolean = false,
     val lockdownAllow: Set<String> = emptySet(),
     val schedules: Map<String, Schedule> = emptyMap(),
@@ -52,7 +53,7 @@ data class Rules(
     val restricted get() = wifiBlocked + dataBlocked + pauses.keys + scheduledNow + limitBlocked
 
     /** Blocked on both networks, whatever the per-network switches say. */
-    private val always get() = pauses.keys + scheduledNow + limitBlocked
+    private val always get() = (pauses.keys + scheduledNow + limitBlocked) - lockdownAllow
 
     fun blockedOn(network: NetworkKind): Set<String> = when (network) {
         NetworkKind.Wifi -> wifiBlocked + always

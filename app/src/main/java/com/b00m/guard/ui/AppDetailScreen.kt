@@ -271,9 +271,9 @@ fun AppDetailScreen(
                     }
                     ConnectionRow(app.pkg, rules.networkMode(app.pkg), firewallEnabled)
                     RowSeparator(66.dp)
-                    ToggleRow("Allow during Lockdown", app.pkg in rules.lockdownAllow,
+                    ToggleRow("Never block", app.pkg in rules.lockdownAllow,
                         { b00m.prefs.setLockdownAllowed(app.pkg, it) }, icon = Icons.Rounded.Lock,
-                        description = if (rules.lockdown) "Lockdown is on now" else "Keep this app online when Lockdown is on")
+                        description = "Lockdown, Focus, schedules and limits skip it. Good for banking.")
                     if (!firewallEnabled && (wifiBlocked || dataBlocked || pausedUntil != null)) {
                         RowSeparator(66.dp)
                         ActionRow("Turn on firewall", onFirewallOn, color = t.primary)

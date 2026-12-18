@@ -51,6 +51,24 @@ class ShizukuEngineTest {
         assertFalse(Chain.script(emptySet(), setOf("c.app")).contains("set-chain3-enabled"))
     }
 
+    @Test fun neverBlockSkipsAutomaticBlocksButNotSwitches() {
+        val r = Rules(lockdownAllow = setOf("bank"), pauses = mapOf("bank" to Long.MAX_VALUE, "game" to Long.MAX_VALUE),
+            wifiBlocked = setOf("x"))
+        assertEquals(setOf("game", "x"), r.blockedOn(NetworkKind.Wifi))
+    }
+
+    @Test fun kernelDumpParse() {
+        val dump = """
+          current ownerMatch configuration: 6144 OEM_DENY_3_MATCH BACKGROUND_MATCH
+          sUidOwnerMap:
+            1010231 OEM_DENY_3_MATCH
+            10278 DOZABLE_MATCH OEM_DENY_3_MATCH
+            20219 DOZABLE_MATCH BACKGROUND_MATCH
+            1000 OEM_DENY_3_MATCH
+        """.trimIndent()
+        assertEquals(setOf(10231, 10278), Chain.deniedAppIds(dump))
+    }
+
     @Test fun chainFailuresParse() {
         assertEquals(setOf("a.app", Chain.CHAIN), Chain.failed("x\n${Chain.FAIL}a.app\n${Chain.FAIL}${Chain.CHAIN}\n"))
     }

@@ -26,10 +26,14 @@ class ChainFirewall(private val app: B00mApp) {
         val want = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             deny.filterTo(HashSet()) { it != app.packageName && uidOf(it).let { u -> u == null || u >= android.os.Process.FIRST_APPLICATION_UID } }
         }
-        val before = written
+        // First write of this process: also read what the kernel really denies, so blocks left by a
+        // run that was killed halfway (or by an older build) are lifted instead of lingering.
+        val before = written + (if (synced) emptySet() else deniedInKernel())
         val off = if (synced) want - before else want
         val on = before - want
         if (synced && off.isEmpty() && on.isEmpty()) return true
+        // Record before writing: if the process dies mid-script, the next start still knows what to undo.
+        sp.edit().putStringSet(KEY_DENIED, before + off).commit()
         val r = app.shell.run(Chain.script(off, on))
         // A package uninstalled since can't be set; it is simply dropped from the set.
         val failed = Chain.failed(r.out)
@@ -49,7 +53,7 @@ class ChainFirewall(private val app: B00mApp) {
 
     /** Lets every app we denied back on. */
     suspend fun clear(): Boolean {
-        val before = written
+        val before = written + deniedInKernel()
         if (before.isEmpty()) return true
         val r = app.shell.run(Chain.script(emptySet(), before))
         val ok = r.ok && Chain.failed(r.out).all { !installed(it) }
@@ -62,6 +66,14 @@ class ChainFirewall(private val app: B00mApp) {
     }
 
     val hasRules get() = written.isNotEmpty()
+
+    /** Packages (user 0) currently in Android's OEM_DENY_3 list, read from the traffic controller dump. */
+    private suspend fun deniedInKernel(): Set<String> {
+        val r = app.shell.run("dumpsys connectivity trafficcontroller")
+        if (!r.ok || "sUidOwnerMap" !in r.out) return emptySet()
+        val pm = app.packageManager
+        return Chain.deniedAppIds(r.out).flatMapTo(HashSet()) { id -> pm.getPackagesForUid(id)?.toList().orEmpty() }
+    }
 
     private fun uidOf(pkg: String) = runCatching { app.packageManager.getPackageUid(pkg, 0) }.getOrNull()
     private fun installed(pkg: String) = uidOf(pkg) != null
@@ -92,6 +104,14 @@ object Chain {
         allow.sorted().forEach { line(it, true) }
         appendLine("true")
     }
+
+    private val OWNER_LINE = Regex("""^\s*(\d+)\s+.*\bOEM_DENY_3_MATCH\b""")
+
+    /** App ids (uid without the user part) marked OEM_DENY_3 in `dumpsys connectivity trafficcontroller`. */
+    fun deniedAppIds(dump: String): Set<Int> = dump.lineSequence()
+        .mapNotNull { OWNER_LINE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        .mapTo(HashSet()) { it % 100_000 }
+        .filterTo(HashSet()) { it >= android.os.Process.FIRST_APPLICATION_UID }
 
     /** What failed, from the script output: package names, or [CHAIN] if the deny list couldn't be turned on. */
     fun failed(out: String): Set<String> = out.lineSequence()

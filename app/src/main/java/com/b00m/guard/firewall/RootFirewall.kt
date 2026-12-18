@@ -134,7 +134,7 @@ class RootFirewall(private val app: B00mApp) {
             return
         }
         // Root is back: the kernel rules below take over from the Shizuku deny list.
-        if (chain.hasRules) chain.clear()
+        if (chain.hasRules || !chainSwept) { if (chain.clear()) chainSwept = true }
         if (!want.enforce) {
             log.stop()
             // Clear leftovers once per process (e.g. after switching back to VPN mode), then stay idle.
@@ -175,10 +175,13 @@ class RootFirewall(private val app: B00mApp) {
         }
     }
 
+    private var chainSwept = false
+
     /** Shizuku without root: Android's per-app deny list. A deny covers every network, so it follows the current one. */
     private suspend fun applyChain(want: Want) {
         if (!want.enforce) {
-            if (chain.hasRules) chain.clear()
+            // Once per process, also sweep the kernel list: off must mean nothing stays blocked.
+            if (chain.hasRules || !chainSwept) { if (chain.clear()) chainSwept = true }
             if (app.prefs.engine.value == FirewallEngine.Root) FirewallService.report(active = false, blocking = 0)
             return
         }

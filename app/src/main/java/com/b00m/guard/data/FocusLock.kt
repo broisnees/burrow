@@ -45,7 +45,8 @@ class FocusLock(private val app: B00mApp) {
         app.scope.launch {
             combine(app.prefs.rules, _style, app.shell.root) { r, s, _ ->
                 val focusing = r.focusApps.isNotEmpty() && r.focusApps.all { it in r.pauses }
-                if (focusing && s != FocusStyle.Internet) r.focusApps to s else emptySet<String>() to s
+                // "Never block" apps are left alone by Focus too.
+                if (focusing && s != FocusStyle.Internet) (r.focusApps - r.lockdownAllow) to s else emptySet<String>() to s
             }.distinctUntilChanged().collect { (want, s) -> reconcile(want, s) }
         }
     }
