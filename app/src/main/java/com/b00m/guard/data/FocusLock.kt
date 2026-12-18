@@ -59,6 +59,9 @@ class FocusLock(private val app: B00mApp) {
         else -> Method.Suspend
     }
 
+    /** Deep reset: bring back every app Focus paused, hid or disabled. */
+    suspend fun releaseAll() = reconcile(emptySet(), _style.value)
+
     private suspend fun reconcile(want: Set<String>, style: FocusStyle) = lock.withLock {
         val applied = sp.getStringSet(KEY_APPLIED, emptySet()).orEmpty()
         // Older builds saved the style name: "Pause" meant suspend, "Hide" meant pm hide.

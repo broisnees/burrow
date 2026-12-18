@@ -168,6 +168,7 @@ fun SettingsScreen(
             item(key = "sensors") { SensorsEntry(onOpenSensors) }
             item(key = "power") { RootExtrasSection(ready) }
             item(key = "backup") { BackupSection() }
+            item(key = "troubleshoot") { TroubleshootSection(ready) }
 
             item(key = "theme") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

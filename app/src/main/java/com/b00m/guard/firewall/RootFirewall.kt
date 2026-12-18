@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,12 +84,12 @@ class RootFirewall(private val app: B00mApp) {
                 .distinctUntilChanged()
                 .collectLatest { want ->
                     delay(120) // Coalesce bursts of rule edits and network flaps into one rewrite.
-                    apply(want)
+                    gate.withLock { apply(want) }
                     // A failed write (Shizuku restarting, netd busy) is retried, so it never sits on "Starting…".
                     var wait = 3_000L
                     while (!lastOk) {
                         delay(wait)
-                        apply(want)
+                        gate.withLock { apply(want) }
                         wait = (wait * 3).coerceAtMost(60_000L)
                     }
                 }
@@ -124,9 +125,12 @@ class RootFirewall(private val app: B00mApp) {
     private var installed = false
     private var cleaned = false
     @Volatile private var lastOk = true
+    /** One writer at a time: the rules collector, Check blocked apps and Deep reset. */
+    private val gate = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun apply(want: Want) {
         lastOk = true
+        current = want
         if (!want.root) {
             log.stop()
             if (want.shizuku) return applyChain(want)
@@ -188,11 +192,8 @@ class RootFirewall(private val app: B00mApp) {
         val r = want.rules
         // No network: nothing can leave anyway. Keep the current list instead of lifting every block.
         if (want.kind == NetworkKind.None && !r.lockdown) return
-        val deny = if (r.lockdown) {
-            val apps = app.apps.apps.filterNotNull().first()
-            apps.filter { it.usesInternet }.mapTo(HashSet()) { it.pkg } - r.lockdownAllow
-        } else r.blockedNow(want.kind, want.net.cellular != null)
-        if (chain.apply(deny)) {
+        val deny = chainDeny(want)
+        if (chain.apply(deny).ok) {
             val blocking = if (r.lockdown) -1 else deny.size
             FirewallService.report(active = true, blocking = blocking)
             last.edit().putInt(KEY_LAST, blocking).apply()
@@ -200,6 +201,47 @@ class RootFirewall(private val app: B00mApp) {
             lastOk = false
             FirewallService.report(active = false, blocking = 0)
         }
+    }
+
+    private suspend fun chainDeny(want: Want): Set<String> {
+        val r = want.rules
+        return if (r.lockdown) {
+            val apps = app.apps.apps.filterNotNull().first()
+            apps.filter { it.usesInternet }.mapTo(HashSet()) { it.pkg } - r.lockdownAllow
+        } else r.blockedNow(want.kind, want.net.cellular != null)
+    }
+
+    @Volatile private var current: Want? = null
+
+    /**
+     * "Check blocked apps": compare Android's deny list with what the rules want right now and fix any
+     * difference. Null without root or Shizuku (the list can't be read).
+     */
+    suspend fun check(): ChainFirewall.Outcome? {
+        if (!app.shell.ready) return null
+        return gate.withLock { checkLocked() }
+    }
+
+    private suspend fun checkLocked(): ChainFirewall.Outcome {
+        val w = current
+        val kernelMode = w != null && w.enforce && !w.root && w.shizuku
+        return chain.apply(if (kernelMode) chainDeny(w!!) else emptySet())
+    }
+
+    /** Deep reset: lift every block Burrow put in Android, whatever the rules say. */
+    suspend fun deepClean(): Boolean {
+        if (!app.shell.ready) return false
+        return gate.withLock { deepCleanLocked() }
+    }
+
+    private suspend fun deepCleanLocked(): Boolean {
+        val ok = chain.clear()
+        if (app.shell.root.value == RootState.Granted) {
+            app.shell.run(Iptables.remove() + "\n" + Routes.remove(), rootOnly = true)
+            installed = false
+        }
+        log.stop()
+        return ok
     }
 
     private val last by lazy { app.getSharedPreferences("b00m_root", Context.MODE_PRIVATE) }

@@ -247,6 +247,9 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
         )
     }
 
+    /** Deep reset: every per-app rule back to default. Pins, theme and usage history stay. */
+    fun resetRules() = mutate { Rules() }
+
     fun setFirewallEnabled(enabled: Boolean) {
         _firewallEnabled.value = enabled
         sp.edit().putBoolean(KEY_FIREWALL, enabled).apply()

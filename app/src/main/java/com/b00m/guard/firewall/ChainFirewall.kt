@@ -16,63 +16,61 @@ import com.b00m.guard.shizuku.Shell
  */
 class ChainFirewall(private val app: B00mApp) {
     private val sp = app.getSharedPreferences("b00m_root", Context.MODE_PRIVATE)
-    private var synced = false
 
     private val written: Set<String> get() = sp.getStringSet(KEY_DENIED, emptySet()).orEmpty()
 
-    /** True once the kernel denies exactly [deny]. */
-    suspend fun apply(deny: Set<String>): Boolean {
-        // Android refuses the deny bit for core system uids (below 10000), as root mode's lockdown leaves them alone too.
+    /** What one write did: apps blocked now, and how many it lifted or added to match the rules. */
+    data class Outcome(val ok: Boolean, val blocked: Int, val lifted: Int, val added: Int)
+
+    /**
+     * Makes Android's deny list equal [deny], judged by what the kernel really holds, not by what we
+     * think we wrote: read the list, write only the difference, read it again to confirm. Leftovers
+     * from a killed run, an older build or anything else are lifted on the next write.
+     */
+    suspend fun apply(deny: Set<String>): Outcome {
+        val pm = app.packageManager
+        // Android refuses the deny bit for core system uids (below 10000); root mode's lockdown leaves them alone too.
         val want = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            deny.filterTo(HashSet()) { it != app.packageName && uidOf(it).let { u -> u == null || u >= android.os.Process.FIRST_APPLICATION_UID } }
+            deny.filterTo(HashSet()) { it != app.packageName && (uidOf(it) ?: 0) >= android.os.Process.FIRST_APPLICATION_UID }
         }
-        // First write of this process: also read what the kernel really denies, so blocks left by a
-        // run that was killed halfway (or by an older build) are lifted instead of lingering.
-        val before = written + (if (synced) emptySet() else deniedInKernel())
-        val off = if (synced) want - before else want
-        val on = before - want
-        if (synced && off.isEmpty() && on.isEmpty()) return true
-        // Record before writing: if the process dies mid-script, the next start still knows what to undo.
-        sp.edit().putStringSet(KEY_DENIED, before + off).commit()
+        val wantIds = want.mapNotNullTo(HashSet()) { uidOf(it)?.rem(100_000) }
+        val kernel = deniedIdsInKernel()
+        val idsToLift = if (kernel != null) kernel - wantIds else emptySet()
+        val off = if (kernel != null) want.filterTo(HashSet()) { (uidOf(it)?.rem(100_000)) !in kernel } else want
+        // Without a readable kernel list, fall back to lifting what we recorded.
+        val on = (idsToLift.flatMapTo(HashSet()) { pm.getPackagesForUid(it)?.toList().orEmpty() } +
+            (if (kernel == null) written - want else emptySet()))
+        if (off.isEmpty() && on.isEmpty()) {
+            sp.edit().putStringSet(KEY_DENIED, want).apply()
+            return Outcome(true, want.size, 0, 0)
+        }
+        // Record before writing: if the process dies mid-script, the next run still knows what to undo.
+        sp.edit().putStringSet(KEY_DENIED, written + off).commit()
         val r = app.shell.run(Chain.script(off, on))
-        // A package uninstalled since can't be set; it is simply dropped from the set.
-        val failed = Chain.failed(r.out)
-        val gone = failed.filterTo(HashSet()) { it != Chain.CHAIN && !installed(it) }
-        val ok = r.ok && (failed - gone).isEmpty()
+        val after = deniedIdsInKernel()
+        val ok = if (after != null) {
+            // Confirmed by the kernel itself; apps uninstalled meanwhile don't count.
+            after == wantIds.filterTo(HashSet()) { id -> pm.getPackagesForUid(id) != null }
+        } else r.ok && Chain.failed(r.out).all { it != Chain.CHAIN && !installed(it) }
         if (ok) {
-            sp.edit().putStringSet(KEY_DENIED, want - gone).apply()
-            synced = true
+            sp.edit().putStringSet(KEY_DENIED, want).apply()
             Log.i(TAG, "Chain rules applied: ${want.size} apps denied (+${off.size} -${on.size})")
         } else {
-            // Some may be denied already: remember them so a later write or clear lets them back on.
-            sp.edit().putStringSet(KEY_DENIED, before + off - gone).apply()
-            Log.w(TAG, "Chain rules failed: ${r.out.take(300).replace('\n', ' ')}")
+            Log.w(TAG, "Chain rules don't match yet: want ${wantIds.size}, kernel ${after?.size} · ${r.out.take(200).replace('\n', ' ')}")
         }
-        return ok
+        return Outcome(ok, after?.size ?: want.size, on.size, off.size)
     }
 
-    /** Lets every app we denied back on. */
-    suspend fun clear(): Boolean {
-        val before = written + deniedInKernel()
-        if (before.isEmpty()) return true
-        val r = app.shell.run(Chain.script(emptySet(), before))
-        val ok = r.ok && Chain.failed(r.out).all { !installed(it) }
-        if (ok) {
-            sp.edit().remove(KEY_DENIED).apply()
-            synced = false
-            Log.i(TAG, "Chain rules cleared")
-        }
-        return ok
-    }
+    /** Lets every app back on, ours or left over. */
+    suspend fun clear(): Boolean = apply(emptySet()).ok
 
     val hasRules get() = written.isNotEmpty()
 
-    /** Packages (user 0) currently in Android's OEM_DENY_3 list, read from the traffic controller dump. */
-    private suspend fun deniedInKernel(): Set<String> {
+    /** App ids in Android's OEM_DENY_3 list, or null if the list can't be read. */
+    private suspend fun deniedIdsInKernel(): Set<Int>? {
         val r = app.shell.run("dumpsys connectivity trafficcontroller")
-        if (!r.ok || "sUidOwnerMap" !in r.out) return emptySet()
-        val pm = app.packageManager
-        return Chain.deniedAppIds(r.out).flatMapTo(HashSet()) { id -> pm.getPackagesForUid(id)?.toList().orEmpty() }
+        if (!r.ok || "sUidOwnerMap" !in r.out) return null
+        return Chain.deniedAppIds(r.out)
     }
 
     private fun uidOf(pkg: String) = runCatching { app.packageManager.getPackageUid(pkg, 0) }.getOrNull()

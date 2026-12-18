@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LocationOn
@@ -375,4 +377,57 @@ fun NewAppGuardRow() {
             com.b00m.guard.data.GuardMode.Notify -> "Notify only"
             com.b00m.guard.data.GuardMode.Off -> "Off"
         })
+}
+
+/** Settings → Troubleshooting: re-sync Android's block list with the rules, or undo everything. */
+@Composable
+fun TroubleshootSection(ready: Boolean) {
+    val context = LocalContext.current
+    val b00m = context.applicationContext as B00mApp
+    var confirming by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<List<String>?>(null) }
+    if (confirming) {
+        ConfirmSheet("Reset everything?",
+            "Turns the firewall, Lockdown and Sleep mode off, clears every app rule, schedule and limit, and lifts every block Burrow put in Android. Usage history, pins and theme stay.",
+            "Reset everything", {
+                busy = true
+                b00m.scope.launch {
+                    val lines = runCatching { com.b00m.guard.data.DeepReset.run(b00m) }
+                        .getOrElse { listOf("Reset stopped: ${it.message}. Restart the phone to clear Android blocks.") }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; report = lines }
+                }
+            }, { confirming = false }, danger = true, icon = Icons.Rounded.RestartAlt)
+    }
+    report?.let { lines ->
+        Sheet({ report = null }, "Reset done") { close ->
+            SheetGroup {
+                lines.forEach { Text(it, style = Type.body, color = LocalTokens.current.foregroundSecondary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
+            }
+            SheetButton("Done", { close() }, ButtonKind.Primary)
+        }
+    }
+    Section(title = "Troubleshooting", footer = "Apps without internet even with the firewall off? Check fixes it. Restarting the phone also clears Android's block list.") {
+        ActionRow("Check blocked apps", icon = Icons.Rounded.FactCheck, enabled = ready && !busy,
+            description = if (ready) "Match Android's block list to your rules" else "Needs Shizuku or root",
+            onClick = {
+                busy = true
+                b00m.scope.launch {
+                    val o = runCatching { b00m.rootFirewall.check() }.getOrNull()
+                    val msg = when {
+                        o == null -> "Couldn't read Android's block list"
+                        !o.ok -> "Some apps couldn't be changed. Try again, or use Deep reset"
+                        o.lifted == 0 && o.added == 0 -> "All good · ${o.blocked} blocked, as your rules say"
+                        else -> buildString {
+                            if (o.lifted > 0) append("Unblocked ${o.lifted} stuck app${if (o.lifted == 1) "" else "s"}")
+                            if (o.added > 0) { if (isNotEmpty()) append(" · "); append("blocked ${o.added} missing") }
+                        }
+                    }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; toast(context, msg) }
+                }
+            })
+        RowSeparator(66.dp)
+        ActionRow("Deep reset", icon = Icons.Rounded.RestartAlt, color = LocalTokens.current.dangerForeground, enabled = !busy,
+            description = "Undo every change Burrow made and start fresh", onClick = { confirming = true })
+    }
 }
