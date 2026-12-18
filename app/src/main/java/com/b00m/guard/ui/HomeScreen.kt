@@ -91,6 +91,7 @@ fun HomeScreen(
     var searching by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
     var restrictedOpen by persistedBoolean("home_restricted_open", true)
     var appsOpen by persistedBoolean("home_apps_open", true)
+
     var pinnedOpen by persistedBoolean("home_pinned_open", true)
     val pinned by (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.b00m.guard.B00mApp)
         .prefs.pinned.collectAsStateWithLifecycle()
@@ -99,11 +100,13 @@ fun HomeScreen(
         val byPkg = apps.orEmpty().associateBy { it.pkg }
         pinned.asReversed().mapNotNull(byPkg::get)
     }
-
     // One O(n) pass, only when its inputs change. n = installed apps (hundreds); well under 1 ms.
-    val (restricted, others) = remember(apps, query, filter, rules) {
+    val (restricted, others) = remember(apps, query, filter, rules, pinned, searching) {
         val q = query.trim().lowercase()
+        // Pinned apps live only in their own section; search still finds them.
+        val skip = if (searching) emptySet() else pinned.toHashSet()
         apps.orEmpty().filter { a ->
+            if (a.pkg in skip) return@filter false
             val pass = when (filter) {
                 AppFilter.User -> !a.isSystem
                 AppFilter.System -> a.isSystem
