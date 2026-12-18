@@ -7,6 +7,11 @@
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Sleep mode: switch radios at the exact start and end of the night window. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Needed to tell Wi-Fi from mobile data; without it the firewall crashes on start. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Screen time and data per app. Granted by the user in Usage access settings. -->
@@ -149,6 +154,15 @@
             android:name=".data.GuardJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".data.SleepTick" android:exported="false" />
+        <service
+            android:name=".data.SleepService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps Wi-Fi, mobile data and Bluetooth off overnight and turns them back on when the user unlocks." />
+        </service>
         <receiver
             android:name=".data.RulesTick"
             android:exported="false" />

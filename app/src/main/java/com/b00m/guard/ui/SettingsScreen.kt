@@ -127,6 +127,15 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "battery") {
+                Section(
+                    title = "Battery",
+                    footer = "Sleep mode switches radios off for the night window and back on after, or when you unlock. Alarms and calls still ring.",
+                ) {
+                    SleepModeRow(root == RootState.Granted || shizuku == ShizukuState.Ready)
+                }
+            }
+
             item(key = "firewall") {
                 Section(
                     title = "Firewall",
