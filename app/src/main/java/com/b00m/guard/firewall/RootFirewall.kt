@@ -1,0 +1,211 @@
+package com.b00m.guard.firewall
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
+import android.util.Log
+import com.b00m.guard.B00mApp
+import com.b00m.guard.data.FirewallEngine
+import com.b00m.guard.data.NetworkKind
+import com.b00m.guard.data.Rules
+import com.b00m.guard.shizuku.RootState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Root firewall: the same rules as the VPN firewall, enforced by the kernel (iptables owner match).
+ * No VPN is used, so Tailscale or any other VPN app can run alongside. Rules live in the kernel, so
+ * they keep working while B00M's process is dead; the app only rewrites them when rules change.
+ *
+ * Wi-Fi and mobile blocks match the outgoing interface. Traffic an app sends into another VPN
+ * (Tailscale's tun0) has no Wi-Fi or mobile interface, so apps blocked on the network the phone is on
+ * right now are also blocked on tun+. That part follows the current network, tracked here.
+ */
+class RootFirewall(private val app: B00mApp) {
+    private var started = false
+    private val cm by lazy { app.getSystemService(ConnectivityManager::class.java) }
+    private val kind = MutableStateFlow(NetworkKind.None)
+    val log by lazy { RootLog(app) }
+
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { kind.value = currentKind() }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { kind.value = currentKind() }
+        override fun onLost(network: Network) { kind.value = currentKind() }
+    }
+
+    fun start() {
+        if (started) return
+        started = true
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        kind.value = currentKind()
+        runCatching { cm.registerNetworkCallback(request, callback) }
+        // Wakes the process when a network comes up while B00M isn't running, so tun rules follow it.
+        runCatching {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            cm.registerNetworkCallback(request, PendingIntent.getBroadcast(app, 7, Intent(app, NetWake::class.java), flags))
+        }
+        app.scope.launch {
+            combine(app.prefs.firewallEnabled, app.prefs.engine, app.prefs.rules, app.shell.root, kind) { on, engine, rules, root, k ->
+                Want(on && engine == FirewallEngine.Root, root == RootState.Granted, rules, k)
+            }
+                .distinctUntilChanged()
+                .collectLatest { want ->
+                    delay(120) // Coalesce bursts of rule edits and network flaps into one rewrite.
+                    apply(want)
+                }
+        }
+        // After a restart the kernel rules are gone; reconnect root (only if approved before) to rewrite them.
+        app.scope.launch {
+            if (app.prefs.engine.value == FirewallEngine.Root && app.prefs.firewallEnabled.value) app.shell.autoConnectRoot()
+        }
+    }
+
+    /** The physical network in use, ignoring VPNs (Tailscale's network has the VPN transport). */
+    private fun currentKind(): NetworkKind {
+        @Suppress("DEPRECATION")
+        val caps = runCatching { cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) } }.getOrDefault(emptyList())
+            .filter { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+        return when {
+            caps.any { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } -> NetworkKind.Wifi
+            caps.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) } -> NetworkKind.Cellular
+            else -> NetworkKind.None
+        }
+    }
+
+    private data class Want(val enforce: Boolean, val root: Boolean, val rules: Rules, val kind: NetworkKind)
+
+    private var installed = false
+    private var cleaned = false
+
+    private suspend fun apply(want: Want) {
+        if (!want.root) {
+            if (want.enforce) FirewallService.report(active = false, blocking = 0)
+            return
+        }
+        if (!want.enforce) {
+            log.stop()
+            // Clear leftovers once per process (e.g. after switching back to VPN mode), then stay idle.
+            if (installed || !cleaned) {
+                app.shell.run(Iptables.remove(), rootOnly = true)
+                installed = false
+                cleaned = true
+            }
+            if (app.prefs.engine.value == FirewallEngine.Root) FirewallService.report(active = false, blocking = 0)
+            return
+        }
+        val pm = app.packageManager
+        val uids = withContext(Dispatchers.Default) {
+            fun uidsOf(pkgs: Collection<String>) = pkgs.mapNotNull { pkg ->
+                try { pm.getPackageUid(pkg, 0) } catch (_: PackageManager.NameNotFoundException) { null }
+            }.toSet()
+            val r = want.rules
+            Triple(uidsOf(r.blockedOn(NetworkKind.Wifi)), uidsOf(r.blockedOn(NetworkKind.Cellular)),
+                if (r.lockdown) uidsOf(r.lockdownAllow) + android.os.Process.myUid() else null)
+        }
+        val result = app.shell.run(Iptables.script(uids.first, uids.second, uids.third, want.kind), rootOnly = true)
+        if (result.ok) {
+            installed = true
+            FirewallService.report(active = true, blocking = if (uids.third != null) -1 else (uids.first + uids.second).size)
+            Log.i(TAG, "Root rules applied: wifi=${uids.first.size} data=${uids.second.size} lockdown=${uids.third != null} network=${want.kind}")
+            log.start()
+        } else {
+            FirewallService.report(active = false, blocking = 0)
+            Log.w(TAG, "Root rules failed: ${result.out.take(300)}")
+        }
+    }
+
+    companion object { private const val TAG = "B00mFirewall" }
+}
+
+/** A network came up while the process was asleep: starting the app is enough, RootFirewall does the rest. */
+class NetWake : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        (context.applicationContext as B00mApp).rootFirewall.start()
+    }
+}
+
+/** Builds the shell script. Pure, so it is unit tested. */
+object Iptables {
+    private const val CHAIN = "b00m"
+    private const val REJECT = "b00m_reject"
+    const val LOG_GROUP = 47
+    val WIFI = listOf("wlan+", "eth+", "v4-wlan+")
+    val MOBILE = listOf("rmnet+", "r_rmnet+", "v4-rmnet+", "ccmni+", "v4-ccmni+", "seth+", "pdp+", "rev_rmnet+")
+    val TUNNELS = listOf("tun+")
+
+    /**
+     * Rule lines (without the binary) for one address family. Both-network blocks match every
+     * interface, VPN tunnels included. Single-network blocks match that network's interfaces, plus
+     * tunnels while the phone is on that network, so a VPN like Tailscale can't carry the app around it.
+     */
+    fun rules(
+        wifi: Set<Int>, data: Set<Int>, lockdownAllow: Set<Int>?, v6: Boolean, current: NetworkKind = NetworkKind.None,
+    ): List<String> = buildList {
+        add("-A $REJECT -p tcp -j REJECT --reject-with tcp-reset")
+        add("-A $REJECT -j REJECT --reject-with ${if (v6) "icmp6-port-unreachable" else "icmp-port-unreachable"}")
+        add("-A $CHAIN -o lo -j RETURN")
+        if (lockdownAllow != null) {
+            lockdownAllow.sorted().forEach { add("-A $CHAIN -m owner --uid-owner $it -j RETURN") }
+            add("-A $CHAIN -m owner --uid-owner 10000-19999 -j $REJECT")
+            return@buildList
+        }
+        val both = wifi intersect data
+        both.sorted().forEach { add("-A $CHAIN -m owner --uid-owner $it -j $REJECT") }
+        (wifi - both).sorted().forEach { uid -> WIFI.forEach { add("-A $CHAIN -o $it -m owner --uid-owner $uid -j $REJECT") } }
+        (data - both).sorted().forEach { uid -> MOBILE.forEach { add("-A $CHAIN -o $it -m owner --uid-owner $uid -j $REJECT") } }
+        val onNow = when (current) {
+            NetworkKind.Wifi -> wifi - both
+            NetworkKind.Cellular -> data - both
+            else -> emptySet()
+        }
+        onNow.sorted().forEach { uid -> TUNNELS.forEach { add("-A $CHAIN -o $it -m owner --uid-owner $uid -j $REJECT") } }
+    }
+
+    fun script(wifi: Set<Int>, data: Set<Int>, lockdownAllow: Set<Int>?, current: NetworkKind = NetworkKind.None): String = buildString {
+        for (v6 in listOf(false, true)) {
+            val bin = if (v6) "ip6tables" else "iptables"
+            // Fresh chains, hooked first in OUTPUT once. -w waits for netd's lock instead of failing.
+            appendLine("$bin -w -N $CHAIN 2>/dev/null; $bin -w -N $REJECT 2>/dev/null")
+            appendLine("$bin -w -F $CHAIN; $bin -w -F $REJECT")
+            val lines = rules(wifi, data, lockdownAllow, v6, current)
+            // One restore call is ~100x faster than a process per rule; fall back if the binary is missing.
+            appendLine("if command -v $bin-restore >/dev/null; then $bin-restore -w --noflush <<'B00M_EOF'")
+            appendLine("*filter")
+            lines.forEach(::appendLine)
+            appendLine("COMMIT")
+            appendLine("B00M_EOF")
+            appendLine("else")
+            lines.forEach { appendLine("$bin -w $it") }
+            appendLine("fi")
+            // Copy each rejected packet's head to the activity log, rate limited. Optional: skipped if the kernel lacks it.
+            appendLine(
+                "$bin -w -I $REJECT 1 -m limit --limit 50/sec --limit-burst 100 -j NFLOG --nflog-group $LOG_GROUP 2>/dev/null || " +
+                    "$bin -w -I $REJECT 1 -j NFLOG --nflog-group $LOG_GROUP 2>/dev/null || true"
+            )
+            appendLine("$bin -w -C OUTPUT -j $CHAIN 2>/dev/null || $bin -w -I OUTPUT 1 -j $CHAIN")
+        }
+        // The exit code is the last command's: verify both hooks are in place.
+        append("iptables -w -C OUTPUT -j $CHAIN && ip6tables -w -C OUTPUT -j $CHAIN")
+    }
+
+    fun remove(): String = listOf("iptables", "ip6tables").joinToString("\n") { bin ->
+        "$bin -w -D OUTPUT -j $CHAIN 2>/dev/null; $bin -w -F $CHAIN 2>/dev/null; $bin -w -X $CHAIN 2>/dev/null; " +
+            "$bin -w -F $REJECT 2>/dev/null; $bin -w -X $REJECT 2>/dev/null"
+    } + "\ntrue"
+}
