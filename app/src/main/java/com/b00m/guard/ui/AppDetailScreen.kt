@@ -422,7 +422,7 @@ fun AppDetailScreen(
             if (ready && d != null) {
                 item(key = "root") {
                     Section(
-                        title = if (root == RootState.Granted) "Root tools" else "App tools",
+                        title = "App tools",
                         footer = "Disabled apps disappear from the launcher and can't run until you enable them here.",
                     ) {
                         ActionRow(if (d.enabled) "Disable app" else "Enable app", icon = Icons.Rounded.Block,
@@ -430,7 +430,7 @@ fun AppDetailScreen(
                                 pending = (if (d.enabled) "Disable ${app.label}? It stops running and leaves the launcher until you enable it here."
                                     else "Enable ${app.label}?") to suspend { controls.setEnabled(app.pkg, !d.enabled) }
                             })
-                        if (root == RootState.Granted && !app.isSystem) {
+                        if (!app.isSystem) {
                             RowSeparator(66.dp)
                             ActionRow(if (d.suspended) "Resume app" else "Pause app", icon = Icons.Rounded.PauseCircle,
                                 description = "Hide notifications and block launching", onClick = {

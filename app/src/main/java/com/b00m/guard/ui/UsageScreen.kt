@@ -499,8 +499,8 @@ private fun FocusStyleRow(focusing: Boolean) {
                 if (access) "Icons turn grey and the apps won't open until Focus ends. Notifications wait too." else "Needs root or Shizuku.",
                 Icons.Rounded.PauseCircle),
             Choice(com.b00m.guard.data.FocusStyle.Hide, "Hide apps",
-                if (root == com.b00m.guard.shizuku.RootState.Granted) "Gone from your home screen and app drawer until Focus ends. Some launchers put the icon back in the app drawer, not its old home screen spot."
-                else "Needs root. With Shizuku, apps are paused instead.",
+                if (access) "Gone from your home screen and app drawer until Focus ends. Some launchers put the icon back in the app drawer, not its old home screen spot."
+                else "Needs root or Shizuku.",
                 Icons.Rounded.VisibilityOff),
         ),
         style,

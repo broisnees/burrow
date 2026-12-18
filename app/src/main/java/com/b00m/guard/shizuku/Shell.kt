@@ -28,7 +28,11 @@ class Shell(private val context: Context) {
     private val detected = if (System.getenv("PATH").orEmpty().split(':').any {
         java.io.File(it, "su").canExecute()
     }) RootState.Available else RootState.Unknown
-    private val _root = MutableStateFlow(detected)
+    // Approved before: start as Granted so the first frame matches the final one (no "Unlock" row
+    // flashing while su answers). run() drops back to Denied the moment su actually fails.
+    private val _root = MutableStateFlow(
+        if (context.getSharedPreferences("b00m_shell", Context.MODE_PRIVATE).getBoolean(KEY_ROOT, false)) RootState.Granted else detected
+    )
     val root = _root.asStateFlow()
 
     fun disconnectRoot() {

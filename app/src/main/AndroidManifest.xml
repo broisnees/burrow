@@ -26,6 +26,8 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.B00M">
+        <!-- Lets simpleperf sample the release build from adb; grants nothing to other apps. -->
+        <profileable android:shell="true" />
 
         <activity
             android:name=".MainActivity"

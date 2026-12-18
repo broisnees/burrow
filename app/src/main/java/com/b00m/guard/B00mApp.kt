@@ -41,3 +41,4 @@ class B00mApp : Application() {
         scope.launch { if (!system.setSensorsBlocked(pkgs, true).ok) sensorsApplied = false }
     }
 }
+

@@ -186,14 +186,14 @@ class Controls(private val context: Context, private val shell: Shell) {
     suspend fun resetOps(pkg: String) = shell.run("cmd appops reset --user $user ${Shell.q(pkg)}")
 
     suspend fun pause(pkg: String, paused: Boolean) =
-        shell.run("cmd package ${if (paused) "suspend" else "unsuspend"} --user $user ${Shell.q(pkg)}", rootOnly = true)
+        shell.run("cmd package ${if (paused) "suspend" else "unsuspend"} --user $user ${Shell.q(pkg)}")
 
     /** Disables the app for this user: it disappears from the launcher and can't run until enabled. */
     suspend fun setEnabled(pkg: String, enabled: Boolean) =
         shell.run(if (enabled) "pm enable --user $user ${Shell.q(pkg)}" else "pm disable-user --user $user ${Shell.q(pkg)}")
 
     suspend fun stop(pkg: String) =
-        shell.run("am force-stop --user $user ${Shell.q(pkg)}", rootOnly = true)
+        shell.run("am force-stop --user $user ${Shell.q(pkg)}")
 
     private fun packageInfo(pkg: String): PackageInfo? = runCatching {
         if (Build.VERSION.SDK_INT >= 33) {

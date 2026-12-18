@@ -58,6 +58,11 @@ class RootFirewall(private val app: B00mApp) {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         kind.value = currentNet()
+        // Kernel rules outlive the process, so after a restart they are already enforcing. Show that on
+        // the first frame (last known count) instead of "Starting…" until the rewrite lands.
+        if (app.prefs.engine.value == FirewallEngine.Root && app.prefs.firewallEnabled.value &&
+            app.shell.root.value == RootState.Granted && !FirewallService.active.value
+        ) FirewallService.report(active = true, blocking = last.getInt(KEY_LAST, 0))
         runCatching { cm.registerNetworkCallback(request, callback) }
         // Wakes the process when a network comes up while B00M isn't running, so tun rules follow it.
         runCatching {
@@ -142,7 +147,9 @@ class RootFirewall(private val app: B00mApp) {
         if (result.ok) {
             installed = true
             if (routed.isNotEmpty()) Log.i(TAG, "Routed ${routed.size} apps via ${routeVia ?: "default (no mobile data)"}")
-            FirewallService.report(active = true, blocking = if (uids.third != null) -1 else (uids.first + uids.second).size)
+            val blocking = if (uids.third != null) -1 else (uids.first + uids.second).size
+            FirewallService.report(active = true, blocking = blocking)
+            last.edit().putInt(KEY_LAST, blocking).apply()
             Log.i(TAG, "Root rules applied: wifi=${uids.first.size} data=${uids.second.size} lockdown=${uids.third != null} network=${want.kind}")
             log.start()
         } else {
@@ -151,7 +158,12 @@ class RootFirewall(private val app: B00mApp) {
         }
     }
 
-    companion object { private const val TAG = "B00mFirewall" }
+    private val last by lazy { app.getSharedPreferences("b00m_root", Context.MODE_PRIVATE) }
+
+    companion object {
+        private const val TAG = "B00mFirewall"
+        private const val KEY_LAST = "last_blocking"
+    }
 }
 
 /** A network came up while the process was asleep: starting the app is enough, RootFirewall does the rest. */

@@ -44,7 +44,13 @@ data class AppEntry(
  */
 class AppRepository(private val context: Context, private val scope: CoroutineScope) {
     private val pm: PackageManager = context.packageManager
-    private val _apps = MutableStateFlow<List<AppEntry>?>(null)
+    private val snapshot = java.io.File(context.filesDir, "apps.snapshot")
+    /** pkg -> (lastUpdateTime, label). Loading a label opens the app's APK (~1 ms each, 350 apps); reuse unchanged ones. */
+    private val labels = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+    private val locale get() = context.resources.configuration.locales[0].toLanguageTag()
+    // The last list, read on the main thread (one ~30 KB file, a few ms) so the first frame shows real
+    // rows instead of placeholders. The fresh load replaces it; equal lists cause no recomposition.
+    private val _apps = MutableStateFlow(readSnapshot())
     val apps: StateFlow<List<AppEntry>?> = _apps.asStateFlow()
 
     private var loadJob: Job? = null
@@ -73,12 +79,49 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
                 if (_apps.value == null) refresh() else updatePackage(pkg)
             }
         }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        refresh()
+        if (_apps.value == null) refresh()
+        // With a snapshot on screen, check for changes after startup so the first frames get the CPU.
+        else scope.launch { kotlinx.coroutines.delay(1_500); if (loadJob == null) refresh() }
     }
 
     fun refresh() {
         loadJob?.cancel()
-        loadJob = scope.launch { _apps.value = withContext(Dispatchers.IO) { load() } }
+        loadJob = scope.launch {
+            val fresh = withContext(Dispatchers.IO) { load() }
+            if (fresh != _apps.value) {
+                _apps.value = fresh
+                withContext(Dispatchers.IO) { writeSnapshot(fresh) }
+            }
+        }
+    }
+
+    private fun readSnapshot(): List<AppEntry>? = runCatching {
+        if (!snapshot.exists()) return null
+        val lines = snapshot.readLines()
+        val sameLocale = lines.firstOrNull() == "#$locale"
+        lines.mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size < 5) return@mapNotNull null
+            if (sameLocale) f[4].toLongOrNull()?.let { labels[f[0]] = it to f[1] }
+            val bits = f[3].toInt()
+            AppEntry(f[0], f[1], f[2].toInt(), bits and 1 != 0, bits and 2 != 0, bits and 4 != 0,
+                searchKey = (f[1] + " " + f[0]).lowercase())
+        }.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    private fun writeSnapshot(list: List<AppEntry>) = runCatching {
+        val tmp = java.io.File(snapshot.path + ".tmp")
+        tmp.bufferedWriter().use { w ->
+            w.append('#').append(locale).append('\n')
+            list.forEach { a ->
+                val bits = (if (a.isSystem) 1 else 0) or (if (a.usesInternet) 2 else 0) or (if (a.enabled) 4 else 0)
+                // Labels never hold tabs or newlines in practice; strip them to be safe.
+                w.append(a.pkg).append('\t').append(a.label.replace('\t', ' ').replace('\n', ' '))
+                    .append('\t').append(a.uid.toString()).append('\t').append(bits.toString())
+                    .append('\t').append((labels[a.pkg]?.first ?: 0L).toString()).append('\n')
+            }
+        }
+        tmp.renameTo(snapshot)
     }
 
     /** Test seam: perf tests load a synthetic worst-case list (1000+ apps). */
@@ -117,7 +160,9 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
     private fun entry(info: PackageInfo): AppEntry? {
         val ai = info.applicationInfo ?: return null
         if (info.packageName == context.packageName) return null
-        val label = ai.loadLabel(pm).toString()
+        val cached = labels[info.packageName]
+        val label = if (cached != null && cached.first == info.lastUpdateTime) cached.second
+        else ai.loadLabel(pm).toString().also { labels[info.packageName] = info.lastUpdateTime to it }
         return AppEntry(
             pkg = info.packageName, label = label, uid = ai.uid,
             isSystem = (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,

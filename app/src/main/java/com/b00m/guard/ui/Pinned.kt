@@ -60,7 +60,12 @@ fun PinnedRow(repo: AppRepository, apps: List<AppEntry>, rules: Rules, onOpen: (
     val usage by b00m.usage.today.collectAsStateWithLifecycle()
     val history by b00m.usage.history.collectAsStateWithLifecycle()
     val week = remember(history) { history?.takeLast(7) }
+    // Last ranking, saved, so the row is on screen in its final shape from the first frame.
+    val ui = remember { b00m.getSharedPreferences("b00m_ui", android.content.Context.MODE_PRIVATE) }
+    val cached = remember { ui.getString(KEY_FREQUENT, null)?.split(',')?.filter { it.isNotEmpty() }.orEmpty() }
     LaunchedEffect(Unit) {
+        // The cached row is already on screen; refresh after startup instead of competing with it.
+        if (cached.isNotEmpty()) kotlinx.coroutines.delay(1_200)
         if (usage == null) b00m.usage.refresh()
         if (history == null) b00m.usage.refreshHistory()
     }
@@ -68,15 +73,21 @@ fun PinnedRow(repo: AppRepository, apps: List<AppEntry>, rules: Rules, onOpen: (
     val byPkg = remember(apps) { apps.associateBy { it.pkg } }
     // Ranked by the week's screen time (the Wellbeing data) plus today, so the row is steady day to day.
     // Pinned apps have their own list section on Home, so they leave this row. O(apps used), once per change.
-    val shown = remember(usage, week, byPkg, pinned) {
-        val skip = pinned.toHashSet().apply { add("com.b00m.guard") }
+    val ranked = remember(usage, week) {
+        // Wait for the week: ranking on today first, then the week, would reorder the row in front of the user.
+        if (week == null && (cached.isNotEmpty() || usage == null)) return@remember null
         val score = HashMap<String, Long>()
         week.orEmpty().forEach { day -> day.apps.forEach { (pkg, ms) -> score.merge(pkg, ms, Long::plus) } }
-        // The week's last day is today; only add today's live numbers when the week isn't loaded yet.
         if (week == null) usage.orEmpty().forEach { (pkg, u) -> score.merge(pkg, u.foregroundMs, Long::plus) }
-        score.entries.asSequence()
-            .filter { (pkg, ms) -> ms > 60_000 && pkg in byPkg && pkg !in skip }
-            .sortedByDescending { it.value }.take(FREQUENT_COUNT).mapNotNull { byPkg[it.key] }.toList()
+        score.entries.filter { it.value > 60_000 && it.key != "com.b00m.guard" }.sortedByDescending { it.value }.map { it.key }
+    }
+    LaunchedEffect(ranked) {
+        ranked?.take(FREQUENT_COUNT + 8)?.joinToString(",")?.let { ui.edit().putString(KEY_FREQUENT, it).apply() }
+    }
+    // Pinned apps have their own list section on Home, so they leave this row.
+    val shown = remember(ranked, cached, byPkg, pinned) {
+        val skip = pinned.toHashSet()
+        (ranked ?: cached).asSequence().filter { it in byPkg && it !in skip }.take(FREQUENT_COUNT).mapNotNull(byPkg::get).toList()
     }
     if (shown.isEmpty()) return
 
@@ -118,6 +129,7 @@ fun PinnedRow(repo: AppRepository, apps: List<AppEntry>, rules: Rules, onOpen: (
 
 // Reserve room for a typical nine-character label at the current text scale.
 private const val FREQUENT_COUNT = 9
+private const val KEY_FREQUENT = "frequent"
 
 internal fun tileColumns(widthDp: Float, fontScale: Float): Int {
     val minimum = 12f + 74f * fontScale.coerceAtLeast(1f)

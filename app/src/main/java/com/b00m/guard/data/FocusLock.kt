@@ -50,14 +50,28 @@ class FocusLock(private val app: B00mApp) {
         }
     }
 
+    /** How the lock was applied. Hide with root uses pm hide; with Shizuku, pm disable-user does the same job. */
+    private enum class Method { Suspend, Hide, Disable }
+
+    private fun methodFor(style: FocusStyle) = when (style) {
+        FocusStyle.Hide -> if (app.shell.root.value == RootState.Granted) Method.Hide else Method.Disable
+        else -> Method.Suspend
+    }
+
     private suspend fun reconcile(want: Set<String>, style: FocusStyle) = lock.withLock {
         val applied = sp.getStringSet(KEY_APPLIED, emptySet()).orEmpty()
-        val how = runCatching { FocusStyle.valueOf(sp.getString(KEY_APPLIED_HOW, null) ?: "") }.getOrDefault(FocusStyle.Pause)
+        // Older builds saved the style name: "Pause" meant suspend, "Hide" meant pm hide.
+        val how = when (val v = sp.getString(KEY_APPLIED_HOW, null)) {
+            "Hide" -> Method.Hide
+            null, "Pause" -> Method.Suspend
+            else -> runCatching { Method.valueOf(v) }.getOrDefault(Method.Suspend)
+        }
         if (applied.isEmpty() && want.isEmpty()) return@withLock
-        if (want.isEmpty() || how != style) {
+        app.shell.autoConnectRoot()
+        val method = methodFor(style)
+        if (want.isEmpty() || how != method) {
             if (applied.isNotEmpty()) {
-                app.shell.autoConnectRoot()
-                if (!app.shell.run(command(applied, how, on = false), rootOnly = how == FocusStyle.Hide).ok) {
+                if (!app.shell.run(command(applied, how, on = false), rootOnly = how == Method.Hide).ok) {
                     Log.w(TAG, "Restore failed, will retry on next start: $applied")
                     return@withLock
                 }
@@ -66,27 +80,27 @@ class FocusLock(private val app: B00mApp) {
             sp.edit().remove(KEY_APPLIED).remove(KEY_APPLIED_HOW).apply()
             if (want.isEmpty()) return@withLock
         }
-        val add = want - (if (how == style) applied else emptySet())
+        val kept = if (how == method) applied else emptySet()
+        val add = want - kept
         if (add.isEmpty()) return@withLock
-        app.shell.autoConnectRoot()
-        // Hiding needs root; with Shizuku only, fall back to pausing so Focus still locks the apps.
-        val real = if (style == FocusStyle.Hide && app.shell.root.value != RootState.Granted) FocusStyle.Pause else style
-        val r = app.shell.run(command(add, real, on = true))
-        val done = if (real == style) applied + add else add
+        val r = app.shell.run(command(add, method, on = true))
         if (r.ok) {
-            sp.edit().putStringSet(KEY_APPLIED, done).putString(KEY_APPLIED_HOW, real.name).apply()
-            Log.i(TAG, "Focus: ${real.name.lowercase()} ${add.size} apps")
+            sp.edit().putStringSet(KEY_APPLIED, kept + add).putString(KEY_APPLIED_HOW, method.name).apply()
+            Log.i(TAG, "Focus: ${method.name.lowercase()} ${add.size} apps")
         } else Log.w(TAG, "Focus lock failed: ${r.out.take(200)}")
     }
 
-    private fun command(pkgs: Set<String>, style: FocusStyle, on: Boolean): String {
+    private fun command(pkgs: Set<String>, method: Method, on: Boolean): String {
         val user = android.os.Process.myUid() / 100000
         val mine = app.packageName
         val list = pkgs.filter { it != mine }.sorted()
-        return when (style) {
-            // && so a failed unhide is reported and retried, never silently dropped.
-            FocusStyle.Hide -> list.joinToString(" && ") { "pm ${if (on) "hide" else "unhide"} --user $user ${Shell.q(it)} >/dev/null" }
-            else -> "cmd package ${if (on) "suspend" else "unsuspend"} --user $user ${list.joinToString(" ") { Shell.q(it) }}"
+        // && so a failed restore is reported and retried, never silently dropped.
+        return when (method) {
+            Method.Hide -> list.joinToString(" && ") { "pm ${if (on) "hide" else "unhide"} --user $user ${Shell.q(it)} >/dev/null" }
+            Method.Disable -> list.joinToString(" && ") {
+                "pm ${if (on) "disable-user" else "enable"} --user $user ${Shell.q(it)} >/dev/null"
+            }
+            Method.Suspend -> "cmd package ${if (on) "suspend" else "unsuspend"} --user $user ${list.joinToString(" ") { Shell.q(it) }}"
         }
     }
 

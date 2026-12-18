@@ -100,8 +100,31 @@ fun HomeScreen(
         val byPkg = apps.orEmpty().associateBy { it.pkg }
         pinned.asReversed().mapNotNull(byPkg::get)
     }
+    // Stable placement: a row the user just toggled keeps its section while it is on screen, so a tap
+    // never moves content under the finger. It moves once it scrolls out of view or the screen is left.
+    val held = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    fun isRestricted(pkg: String) = pkg in rules.wifiBlocked || pkg in rules.dataBlocked || pkg in rules.pauses
+    val hold = { pkg: String -> if (pkg !in held) held[pkg] = isRestricted(pkg) }
+    val onWifi = { pkg: String, b: Boolean -> hold(pkg); onWifi(pkg, b) }
+    val onData = { pkg: String, b: Boolean -> hold(pkg); onData(pkg, b) }
+    LaunchedEffect(query, filter, searching) { held.clear() }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            if (held.isEmpty()) emptySet() else listState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
+        }.collect { visible ->
+            // Lazy lists anchor on the first visible key, so moving an off-screen row shifts nothing in view.
+            held.keys.filter { "r$it" !in visible && "a$it" !in visible && "p$it" !in visible }.forEach(held::remove)
+        }
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) held.clear() }
+        lifecycle.addObserver(o)
+        onDispose { lifecycle.removeObserver(o); held.clear() }
+    }
     // One O(n) pass, only when its inputs change. n = installed apps (hundreds); well under 1 ms.
-    val (restricted, others) = remember(apps, query, filter, rules, pinned, searching) {
+    val heldNow = held.toMap()
+    val (restricted, others) = remember(apps, query, filter, rules, pinned, searching, heldNow) {
         val q = query.trim().lowercase()
         // Pinned apps live only in their own section; search still finds them.
         val skip = if (searching) emptySet() else pinned.toHashSet()
@@ -113,7 +136,7 @@ fun HomeScreen(
                 AppFilter.All -> true
             }
             pass && (q.isEmpty() || a.searchKey.contains(q))
-        }.partition { it.pkg in rules.wifiBlocked || it.pkg in rules.dataBlocked || it.pkg in rules.pauses }
+        }.partition { heldNow[it.pkg] ?: isRestricted(it.pkg) }
     }
 
     BackHandler(enabled = searching) { searching = false; onQuery("") }

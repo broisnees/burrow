@@ -88,6 +88,15 @@ class MainActivity : ComponentActivity() {
         if (rate != null && rate > 60.1f) {
             window.attributes = window.attributes.apply { preferredRefreshRate = rate }
         }
+        // Edge-to-edge before the first frame: applied later, it moves every screen by the status bar height.
+        val startDark = when (b00m.prefs.theme.value) {
+            ThemeMode.System -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            ThemeMode.Light -> false
+            ThemeMode.Dark -> true
+        }
+        val startStyle = if (startDark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = startStyle, navigationBarStyle = startStyle)
         setContent {
             val theme by b00m.prefs.theme.collectAsStateWithLifecycle()
             val dark = when (theme) {
@@ -158,6 +167,17 @@ class MainActivity : ComponentActivity() {
         }
         val setFirewall: (Boolean) -> Unit = { on ->
             if (!FirewallService.setEnabled(this, on)) VpnService.prepare(this)?.let { vpnConsent.launch(it) }
+        }
+        // Root gone (turned off, revoked, or a phone with only Shizuku): the kernel engine can't run, so
+        // keep the rules enforced through the VPN engine instead of sitting on "Starting…".
+        val engine by prefs.engine.collectAsStateWithLifecycle()
+        LaunchedEffect(root, engine, firewallEnabled) {
+            if (engine != com.b00m.guard.data.FirewallEngine.Root || !firewallEnabled) return@LaunchedEffect
+            if (root == com.b00m.guard.shizuku.RootState.Granted || root == com.b00m.guard.shizuku.RootState.Checking) return@LaunchedEffect
+            com.b00m.guard.ui.toast(this@MainActivity, "Root is off, so the firewall now runs as a VPN")
+            if (!FirewallService.switchEngine(this@MainActivity, com.b00m.guard.data.FirewallEngine.Vpn)) {
+                VpnService.prepare(this@MainActivity)?.let { vpnConsent.launch(it) }
+            }
         }
         val setLockdown: (Boolean) -> Unit = { on ->
             prefs.setLockdown(on)
