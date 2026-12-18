@@ -269,11 +269,7 @@ fun AppDetailScreen(
                             icon = Icons.Rounded.Timer, onClick = { timerOpen = true })
                         RowSeparator(66.dp)
                     }
-                    ToggleRow("Wi-Fi", !wifiBlocked, { onWifi(app.pkg, !it) }, icon = Icons.Rounded.Wifi,
-                        description = if (pausedUntil != null || !firewallEnabled) "Saved rule" else if (wifiBlocked) "Blocked by the firewall" else "Allowed")
-                    RowSeparator(66.dp)
-                    ToggleRow("Mobile data", !dataBlocked, { onData(app.pkg, !it) }, icon = Icons.Rounded.SignalCellularAlt,
-                        description = if (pausedUntil != null || !firewallEnabled) "Saved rule" else if (dataBlocked) "Blocked by the firewall" else "Allowed")
+                    ConnectionRow(app.pkg, rules.networkMode(app.pkg), firewallEnabled)
                     RowSeparator(66.dp)
                     ToggleRow("Allow during Lockdown", app.pkg in rules.lockdownAllow,
                         { b00m.prefs.setLockdownAllowed(app.pkg, it) }, icon = Icons.Rounded.Lock,

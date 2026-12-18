@@ -39,6 +39,8 @@ data class Rules(
     val focusApps: Set<String> = emptySet(),
     /** Apps whose sensors are cut off (re-applied after every reboot, Android forgets it). */
     val sensorBlocked: Set<String> = emptySet(),
+    /** Apps sent over mobile data even while Wi-Fi is connected (root mode). */
+    val preferData: Set<String> = emptySet(),
     /** Derived, never stored: schedule windows open right now. */
     val scheduledNow: Set<String> = emptySet(),
 ) {
@@ -58,10 +60,40 @@ data class Rules(
         NetworkKind.None -> emptySet()
     }
 
+    fun networkMode(pkg: String): NetMode {
+        val w = pkg in wifiBlocked
+        val d = pkg in dataBlocked
+        return when {
+            w && d -> NetMode.Off
+            d -> NetMode.WifiOnly
+            w -> NetMode.DataOnly
+            pkg in preferData -> NetMode.PreferData
+            else -> NetMode.Both
+        }
+    }
+
+    fun withNetworkMode(pkg: String, mode: NetMode): Rules {
+        val (w, d, p) = when (mode) {
+            NetMode.Both -> Triple(false, false, false)
+            NetMode.WifiOnly -> Triple(false, true, false)
+            NetMode.DataOnly -> Triple(true, false, true)
+            NetMode.PreferData -> Triple(false, false, true)
+            NetMode.Off -> Triple(true, true, false)
+        }
+        fun Set<String>.with(on: Boolean) = if (on) this + pkg else this - pkg
+        return copy(wifiBlocked = wifiBlocked.with(w), dataBlocked = dataBlocked.with(d), preferData = preferData.with(p))
+    }
+
     fun evaluate(now: LocalDateTime) = copy(scheduledNow = schedules.filterValues { it.isActive(now) }.keys)
 }
 
 enum class NetworkKind { Wifi, Cellular, None }
+
+/**
+ * Which networks one app may use. DataOnly and PreferData also route the app over mobile data while
+ * Wi-Fi is connected (root mode, needs "Mobile data always active"); the others only block.
+ */
+enum class NetMode { Both, WifiOnly, DataOnly, PreferData, Off }
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -166,7 +198,11 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
     }
 
     fun setWifiBlocked(pkg: String, blocked: Boolean) = mutate { it.copy(wifiBlocked = it.wifiBlocked.toggled(pkg, blocked)) }
-    fun setDataBlocked(pkg: String, blocked: Boolean) = mutate { it.copy(dataBlocked = it.dataBlocked.toggled(pkg, blocked)) }
+    // Blocking mobile data also drops "send over mobile data", or the app would be routed into the block.
+    fun setDataBlocked(pkg: String, blocked: Boolean) = mutate {
+        it.copy(dataBlocked = it.dataBlocked.toggled(pkg, blocked), preferData = if (blocked) it.preferData - pkg else it.preferData)
+    }
+    fun setNetworkMode(pkg: String, mode: NetMode) = mutate { it.withNetworkMode(pkg, mode) }
     fun setLockdown(on: Boolean) = mutate { it.copy(lockdown = on) }
     fun setLockdownAllowed(pkg: String, allowed: Boolean) = mutate { it.copy(lockdownAllow = it.lockdownAllow.toggled(pkg, allowed)) }
     fun setFocusApp(pkg: String, on: Boolean) = mutate { it.copy(focusApps = it.focusApps.toggled(pkg, on)) }
@@ -190,6 +226,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
         it.copy(
             wifiBlocked = it.wifiBlocked - pkg, dataBlocked = it.dataBlocked - pkg, pauses = it.pauses - pkg,
             schedules = it.schedules - pkg, limits = it.limits - pkg, limitBlocked = it.limitBlocked - pkg,
+            preferData = it.preferData - pkg,
         )
     }
 
@@ -213,6 +250,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
         put("lockdownAllow", JSONArray(r.lockdownAllow.sorted()))
         put("focusApps", JSONArray(r.focusApps.sorted()))
         put("sensorBlocked", JSONArray(r.sensorBlocked.sorted()))
+        put("preferData", JSONArray(r.preferData.sorted()))
         put("schedules", JSONObject(r.schedules.mapValues { it.value.encode() }))
         put("limits", JSONObject(r.limits.mapValues { (_, l) -> "${l.minutes ?: ""},${l.megabytes ?: ""}" }))
         put("theme", _theme.value.name)
@@ -227,7 +265,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
         fun map(k: String) = o.optJSONObject(k)?.let { m -> m.keys().asSequence().associateWith { m.getString(it) } }.orEmpty()
         val r = Rules(
             wifiBlocked = set("wifiBlocked"), dataBlocked = set("dataBlocked"), lockdownAllow = set("lockdownAllow"),
-            focusApps = set("focusApps"), sensorBlocked = set("sensorBlocked"),
+            focusApps = set("focusApps"), sensorBlocked = set("sensorBlocked"), preferData = set("preferData"),
             schedules = map("schedules").mapNotNull { (k, v) -> Schedule.decode(v)?.let { k to it } }.toMap(),
             limits = map("limits").mapValues { (_, v) -> decodeLimit(v) }.filterValues { !it.isEmpty },
         )
@@ -254,6 +292,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
             limitBlocked = set(KEY_LIMIT_BLOCKED),
             focusApps = set(KEY_FOCUS),
             sensorBlocked = set(KEY_SENSORS),
+            preferData = set(KEY_PREFER_DATA),
         )
     }
 
@@ -268,6 +307,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
             .putStringSet(KEY_LIMIT_BLOCKED, r.limitBlocked)
             .putStringSet(KEY_FOCUS, r.focusApps)
             .putStringSet(KEY_SENSORS, r.sensorBlocked)
+            .putStringSet(KEY_PREFER_DATA, r.preferData)
             .apply()
     }
 
@@ -287,6 +327,7 @@ class Prefs(private val context: Context, private val scope: CoroutineScope) {
         const val KEY_LIMIT_DAY = "limit_day"
         const val KEY_FOCUS = "focus_apps"
         const val KEY_SENSORS = "sensor_blocked"
+        const val KEY_PREFER_DATA = "prefer_data"
         const val KEY_FIREWALL = "firewall_enabled"
         const val KEY_THEME = "theme"
         const val KEY_ENGINE = "firewall_engine"

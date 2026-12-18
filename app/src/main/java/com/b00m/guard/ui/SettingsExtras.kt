@@ -69,7 +69,7 @@ import com.b00m.guard.data.PermGroup
 import com.b00m.guard.data.SystemControls
 import kotlinx.coroutines.launch
 
-private fun toast(context: android.content.Context, msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+internal fun toast(context: android.content.Context, msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
 fun permIcon(id: String): ImageVector = when (id) {
     "location" -> Icons.Rounded.LocationOn

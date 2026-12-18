@@ -124,6 +124,12 @@ class SystemControls(private val context: Context, private val shell: Shell) {
     suspend fun alwaysOnVpnApp(): String? =
         shell.run("settings get secure always_on_vpn_app").takeIf { it.ok }?.out?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
 
+    /** "Mobile data always active": keeps mobile data up behind Wi-Fi, which per-app routing needs. Readable without access. */
+    fun mobileDataAlwaysOn(): Boolean =
+        Settings.Global.getInt(context.contentResolver, "mobile_data_always_on", 0) == 1
+
+    suspend fun setMobileDataAlwaysOn(on: Boolean) = shell.run("settings put global mobile_data_always_on ${if (on) 1 else 0}")
+
     suspend fun grantUsageAccess() = shell.run("cmd appops set ${context.packageName} GET_USAGE_STATS allow")
 
     companion object {

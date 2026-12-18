@@ -37,13 +37,17 @@ import kotlinx.coroutines.withContext
 class RootFirewall(private val app: B00mApp) {
     private var started = false
     private val cm by lazy { app.getSystemService(ConnectivityManager::class.java) }
-    private val kind = MutableStateFlow(NetworkKind.None)
+    private val kind = MutableStateFlow(Net(NetworkKind.None, null))
     val log by lazy { RootLog(app) }
 
+    /** The mobile data interface while it is up, even in the background behind Wi-Fi. Null otherwise. */
+    val cellular get() = kind.value.cellular
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { kind.value = currentKind() }
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { kind.value = currentKind() }
-        override fun onLost(network: Network) { kind.value = currentKind() }
+        override fun onAvailable(network: Network) { kind.value = currentNet() }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { kind.value = currentNet() }
+        override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) { kind.value = currentNet() }
+        override fun onLost(network: Network) { kind.value = currentNet() }
     }
 
     fun start() {
@@ -53,7 +57,7 @@ class RootFirewall(private val app: B00mApp) {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        kind.value = currentKind()
+        kind.value = currentNet()
         runCatching { cm.registerNetworkCallback(request, callback) }
         // Wakes the process when a network comes up while B00M isn't running, so tun rules follow it.
         runCatching {
@@ -77,21 +81,30 @@ class RootFirewall(private val app: B00mApp) {
     }
 
     /** The physical network in use, ignoring VPNs (Tailscale's network has the VPN transport). */
-    private fun currentKind(): NetworkKind {
+    private fun currentNet(): Net {
         @Suppress("DEPRECATION")
-        val caps = runCatching { cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) } }.getOrDefault(emptyList())
-            .filter { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
-        return when {
-            caps.any { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } -> NetworkKind.Wifi
-            caps.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) } -> NetworkKind.Cellular
+        val nets = runCatching { cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.let { n to it } } }.getOrDefault(emptyList())
+            .filter { (_, c) -> !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+        // The internet APN, not IMS/MMS ones (those lack INTERNET, filtered above).
+        val cell = nets.firstOrNull { (_, c) -> c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
+            ?.let { (n, _) -> runCatching { cm.getLinkProperties(n)?.interfaceName }.getOrNull() }
+        val k = when {
+            nets.any { (_, c) -> c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } -> NetworkKind.Wifi
+            cell != null || nets.any { (_, c) -> c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) } -> NetworkKind.Cellular
             else -> NetworkKind.None
         }
+        return Net(k, cell)
     }
 
-    private data class Want(val enforce: Boolean, val root: Boolean, val rules: Rules, val kind: NetworkKind)
+    private data class Net(val kind: NetworkKind, val cellular: String?)
+
+    private data class Want(val enforce: Boolean, val root: Boolean, val rules: Rules, val net: Net) {
+        val kind get() = net.kind
+    }
 
     private var installed = false
     private var cleaned = false
+    private var routed: Set<Int> = emptySet()
 
     private suspend fun apply(want: Want) {
         if (!want.root) {
@@ -103,7 +116,7 @@ class RootFirewall(private val app: B00mApp) {
             log.stop()
             // Clear leftovers once per process (e.g. after switching back to VPN mode), then stay idle.
             if (installed || !cleaned) {
-                app.shell.run(Iptables.remove(), rootOnly = true)
+                app.shell.run(Iptables.remove() + "\n" + Routes.remove(), rootOnly = true)
                 installed = false
                 cleaned = true
             }
@@ -117,11 +130,18 @@ class RootFirewall(private val app: B00mApp) {
             }.toSet()
             val r = want.rules
             Triple(uidsOf(r.blockedOn(NetworkKind.Wifi)), uidsOf(r.blockedOn(NetworkKind.Cellular)),
-                if (r.lockdown) uidsOf(r.lockdownAllow) + android.os.Process.myUid() else null)
-        }
-        val result = app.shell.run(Iptables.script(uids.first, uids.second, uids.third, want.kind), rootOnly = true)
+                if (r.lockdown) uidsOf(r.lockdownAllow) + android.os.Process.myUid() else null) to uidsOf(r.preferData - r.blockedOn(NetworkKind.Cellular))
+        }.let { (blocks, prefer) -> routed = prefer; blocks }
+        // Routes only matter on Wi-Fi: on mobile data every app already uses it.
+        val routeVia = want.net.cellular.takeIf { want.kind == NetworkKind.Wifi && uids.third == null }
+        val result = app.shell.run(
+            Iptables.script(uids.first, uids.second, uids.third, want.kind) + "\n" + Routes.script(routed, routeVia) +
+                "\n" + Iptables.verify(),
+            rootOnly = true,
+        )
         if (result.ok) {
             installed = true
+            if (routed.isNotEmpty()) Log.i(TAG, "Routed ${routed.size} apps via ${routeVia ?: "default (no mobile data)"}")
             FirewallService.report(active = true, blocking = if (uids.third != null) -1 else (uids.first + uids.second).size)
             Log.i(TAG, "Root rules applied: wifi=${uids.first.size} data=${uids.second.size} lockdown=${uids.third != null} network=${want.kind}")
             log.start()
@@ -201,12 +221,33 @@ object Iptables {
             )
             appendLine("$bin -w -C OUTPUT -j $CHAIN 2>/dev/null || $bin -w -I OUTPUT 1 -j $CHAIN")
         }
-        // The exit code is the last command's: verify both hooks are in place.
-        append("iptables -w -C OUTPUT -j $CHAIN && ip6tables -w -C OUTPUT -j $CHAIN")
     }
+
+    /** Run last: the exit code is the last command's, so this confirms both hooks are in place. */
+    fun verify() = "iptables -w -C OUTPUT -j $CHAIN && ip6tables -w -C OUTPUT -j $CHAIN"
 
     fun remove(): String = listOf("iptables", "ip6tables").joinToString("\n") { bin ->
         "$bin -w -D OUTPUT -j $CHAIN 2>/dev/null; $bin -w -F $CHAIN 2>/dev/null; $bin -w -X $CHAIN 2>/dev/null; " +
             "$bin -w -F $REJECT 2>/dev/null; $bin -w -X $REJECT 2>/dev/null"
     } + "\ntrue"
+}
+
+/**
+ * Per-app routing over mobile data while Wi-Fi is up: one policy rule per app, looked up before
+ * Android's own per-network rules (13000 VPN, 15000+ default network) so a VPN still wins.
+ * If the mobile table has no route the lookup falls through to Wi-Fi, so nothing breaks.
+ */
+object Routes {
+    const val PRIORITY = 14500
+    private val IFACE = Regex("[A-Za-z0-9_.-]{1,15}")
+
+    fun script(uids: Set<Int>, iface: String?): String = buildString {
+        appendLine(remove())
+        if (iface == null || !IFACE.matches(iface)) return@buildString
+        for (uid in uids.sorted()) for (ip in listOf("ip", "ip -6")) {
+            appendLine("$ip rule add iif lo uidrange $uid-$uid lookup $iface priority $PRIORITY 2>/dev/null")
+        }
+    }
+
+    fun remove() = listOf("ip", "ip -6").joinToString("\n") { "while $it rule del priority $PRIORITY 2>/dev/null; do :; done" }
 }
