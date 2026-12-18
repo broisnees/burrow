@@ -1,0 +1,239 @@
+package com.b00m.guard
+
+import android.graphics.Color
+import android.net.VpnService
+import android.os.Bundle
+import kotlinx.coroutines.launch
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import com.b00m.guard.ui.LocalTokens
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.b00m.guard.data.ThemeMode
+import com.b00m.guard.firewall.FirewallService
+import com.b00m.guard.ui.AppDetailScreen
+import com.b00m.guard.ui.AppFilter
+import com.b00m.guard.ui.B00mTheme
+import com.b00m.guard.ui.FirewallUi
+import com.b00m.guard.ui.HomeScreen
+import com.b00m.guard.ui.SettingsScreen
+import com.b00m.guard.ui.ActivityScreen
+import com.b00m.guard.ui.UsageScreen
+import com.b00m.guard.ui.SensorsScreen
+import androidx.compose.material.icons.rounded.HourglassBottom
+import com.b00m.guard.ui.BottomBar
+import com.b00m.guard.ui.TabItem
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Timeline
+import com.b00m.guard.shizuku.ShizukuState
+
+class MainActivity : ComponentActivity() {
+    private val b00m get() = application as B00mApp
+
+    /** An app page to open, from a notification tap. */
+    private val openRequest = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN_APP)?.let { openRequest.value = it }
+    }
+
+    companion object { const val EXTRA_OPEN_APP = "open_app" }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) intent?.getStringExtra(EXTRA_OPEN_APP)?.let { openRequest.value = it }
+        b00m.apps // Start indexing only when a UI is requested.
+        b00m.scope.launch {
+            b00m.shell.autoConnectRoot()
+            b00m.reapplySensorBlocks()
+        }
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        val mode = display.mode
+        val rate = display.supportedModes.asSequence()
+            .filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
+            .map { it.refreshRate }.filter { it <= 120.1f }.maxOrNull()
+        if (rate != null && rate > 60.1f) {
+            window.attributes = window.attributes.apply { preferredRefreshRate = rate }
+        }
+        setContent {
+            val theme by b00m.prefs.theme.collectAsStateWithLifecycle()
+            val dark = when (theme) {
+                ThemeMode.System -> isSystemInDarkTheme()
+                ThemeMode.Light -> false
+                ThemeMode.Dark -> true
+            }
+            LaunchedEffect(dark) {
+                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+                else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            B00mTheme(theme) { Root(theme) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        b00m.shell.recheck()
+        b00m.prefs.reevaluate()
+        b00m.reapplySensorBlocks()
+        // The process may have been killed; bring enforcement back if the user left it on.
+        if (b00m.prefs.engine.value == com.b00m.guard.data.FirewallEngine.Vpn &&
+            b00m.prefs.firewallEnabled.value && !FirewallService.active.value && VpnService.prepare(this) == null) {
+            FirewallService.start(this)
+        }
+    }
+
+    @Composable
+    private fun Root(theme: ThemeMode) {
+        val prefs = b00m.prefs
+        val apps by b00m.apps.apps.collectAsStateWithLifecycle()
+        val rules by prefs.rules.collectAsStateWithLifecycle()
+        val firewallEnabled by prefs.firewallEnabled.collectAsStateWithLifecycle()
+        val firewallActive by FirewallService.active.collectAsStateWithLifecycle()
+        val root by b00m.shell.root.collectAsStateWithLifecycle()
+        val shizuku by b00m.shell.state.collectAsStateWithLifecycle()
+
+        // Tabs stay mounted underneath; app pages push on top. Routes: "tabs", "sensors", "app:<package>".
+        var tab by com.b00m.guard.ui.persistedEnum("tab", Tab.Apps)
+        val stack = rememberSaveable(saver = listSaver({ it.toList() }, { it.toMutableStateList() })) {
+            mutableStateListOf("tabs")
+        }
+        val focus = LocalFocusManager.current
+        fun push(route: String) {
+            if (stack.last() == route) return
+            focus.clearFocus()
+            stack.add(route)
+        }
+        fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+        BackHandler(enabled = stack.size > 1) { pop() }
+        val open by openRequest.collectAsStateWithLifecycle()
+        LaunchedEffect(open) {
+            open?.let { stack.retainAll(listOf("tabs")); tab = Tab.Apps; push("app:$it"); openRequest.value = null }
+        }
+        BackHandler(enabled = stack.size == 1 && tab != Tab.Apps) { tab = Tab.Apps }
+
+        var query by rememberSaveable { mutableStateOf("") }
+        var filter by com.b00m.guard.ui.persistedEnum("apps_filter", AppFilter.User)
+        // Hoisted so every tab keeps its scroll position across tab switches and app pages.
+        val appsList = rememberLazyListState()
+        val activityList = rememberLazyListState()
+        val usageList = rememberLazyListState()
+        val settingsList = rememberLazyListState()
+
+        val vpnConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (VpnService.prepare(this) == null) FirewallService.start(this)
+        }
+        val setFirewall: (Boolean) -> Unit = { on ->
+            if (!FirewallService.setEnabled(this, on)) VpnService.prepare(this)?.let { vpnConsent.launch(it) }
+        }
+        val setLockdown: (Boolean) -> Unit = { on ->
+            prefs.setLockdown(on)
+            if (on && !firewallEnabled) setFirewall(true)
+        }
+        val onWifi: (String, Boolean) -> Unit = { pkg, blocked -> prefs.setWifiBlocked(pkg, blocked) }
+        val onData: (String, Boolean) -> Unit = { pkg, blocked -> prefs.setDataBlocked(pkg, blocked) }
+        val access = if (root == com.b00m.guard.shizuku.RootState.Granted) ShizukuState.Ready else shizuku
+        val blocked by com.b00m.guard.firewall.BlockLog.stats.collectAsStateWithLifecycle()
+
+        AnimatedContent(
+            modifier = Modifier.fillMaxSize().background(LocalTokens.current.chrome),
+            targetState = stack.last(),
+            transitionSpec = {
+                // Layered push like a native stack: the new page covers the old one, which drifts a
+                // quarter width behind it. Both stay opaque, so nothing ever shows through or blinks.
+                val forward = targetState != "tabs"
+                val motion = spring<IntOffset>(dampingRatio = 1f, stiffness = 700f, visibilityThreshold = IntOffset(1, 1))
+                if (forward) {
+                    (slideInHorizontally(motion) { it } togetherWith slideOutHorizontally(motion) { -it / 4 })
+                        .apply { targetContentZIndex = 1f }
+                } else {
+                    (slideInHorizontally(motion) { -it / 4 } togetherWith slideOutHorizontally(motion) { it })
+                        .apply { targetContentZIndex = -1f }
+                }.using(null)
+            },
+            label = "nav",
+        ) { r ->
+            if (r == "sensors") {
+                SensorsScreen(apps, access, onBack = ::pop)
+            } else if (r.startsWith("app:")) {
+                val app = apps?.let { b00m.apps.find(r.removePrefix("app:")) }
+                if (app == null) {
+                    if (apps != null && r == stack.last()) LaunchedEffect(r) { pop() } // Uninstalled while open.
+                } else {
+                    AppDetailScreen(
+                        app = app, rules = rules, firewallEnabled = firewallEnabled, shizuku = access,
+                        onBack = ::pop, onWifi = onWifi, onData = onData,
+                        onOpenSettings = { stack.retainAll(listOf("tabs")); tab = Tab.Settings },
+                        onFirewallOn = { setFirewall(true) },
+                    )
+                }
+            } else Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    when (tab) {
+                        Tab.Apps -> HomeScreen(
+                            repo = b00m.apps, apps = apps, rules = rules,
+                            firewall = FirewallUi(firewallEnabled, firewallActive), shizuku = access,
+                            query = query, onQuery = { query = it }, filter = filter, onFilter = { filter = it },
+                            listState = appsList, onFirewallToggle = setFirewall, onLockdown = setLockdown,
+                            onOpenApp = { push("app:$it") }, onOpenSettings = { tab = Tab.Settings },
+                            onWifi = onWifi, onData = onData,
+                        )
+                        Tab.Usage -> UsageScreen(
+                            apps, rules, firewallEnabled, access == ShizukuState.Ready, usageList,
+                            onOpenApp = { push("app:$it") }, onFirewallOn = { setFirewall(true) },
+                        )
+                        Tab.Activity -> ActivityScreen(
+                            b00m.apps, firewallEnabled, activityList,
+                            onOpenApp = { push("app:$it") }, onFirewallOn = { setFirewall(true) },
+                        )
+                        Tab.Settings -> SettingsScreen(shizuku, theme, prefs::setTheme, settingsList, onOpenSensors = { push("sensors") })
+                    }
+                }
+                BottomBar(
+                    listOf(
+                        TabItem(Tab.Apps, "Apps", Icons.Rounded.Apps),
+                        TabItem(Tab.Usage, "Usage", Icons.Rounded.HourglassBottom),
+                        TabItem(Tab.Activity, "Activity", Icons.Rounded.Timeline, badge = if (blocked.total > 0 && tab != Tab.Activity) 1 else 0),
+                        TabItem(Tab.Settings, "Settings", Icons.Rounded.Settings),
+                    ),
+                    tab,
+                ) { focus.clearFocus(); tab = it }
+            }
+        }
+    }
+}
+
+enum class Tab { Apps, Usage, Activity, Settings }
