@@ -42,6 +42,7 @@ class FirewallService : VpnService() {
     private val cm by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networks = ConcurrentHashMap<Network, NetworkCapabilities>()
     private val networkKind = MutableStateFlow(NetworkKind.None)
+    private val cellularUp = MutableStateFlow(false)
     private var callbackRegistered = false
 
     /** Tracks real (non-VPN) networks, so our own tunnel never hides whether we are on Wi-Fi. */
@@ -49,11 +50,13 @@ class FirewallService : VpnService() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             networks[network] = caps
             networkKind.value = currentKind()
+            cellularUp.value = networks.values.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
         }
 
         override fun onLost(network: Network) {
             networks.remove(network)
             networkKind.value = currentKind()
+            cellularUp.value = networks.values.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
         }
     }
 
@@ -106,9 +109,9 @@ class FirewallService : VpnService() {
 
     private fun observe(app: B00mApp) = scope.launch {
         // Apply immediately, keeping only the newest pending policy during a rebuild.
-        combine(networkKind, app.prefs.rules) { kind, rules ->
+        combine(networkKind, cellularUp, app.prefs.rules) { kind, cell, rules ->
             if (rules.lockdown) Policy(kind, true, rules.lockdownAllow)
-            else Policy(kind, false, rules.blockedOn(kind))
+            else Policy(kind, false, rules.blockedNow(kind, cell))
         }
             .distinctUntilChanged()
             .conflate()

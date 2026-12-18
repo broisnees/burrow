@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +41,7 @@ class RootFirewall(private val app: B00mApp) {
     private val cm by lazy { app.getSystemService(ConnectivityManager::class.java) }
     private val kind = MutableStateFlow(Net(NetworkKind.None, null))
     val log by lazy { RootLog(app) }
+    private val chain by lazy { ChainFirewall(app) }
 
     /** The mobile data interface while it is up, even in the background behind Wi-Fi. Null otherwise. */
     val cellular get() = kind.value.cellular
@@ -61,7 +64,7 @@ class RootFirewall(private val app: B00mApp) {
         // Kernel rules outlive the process, so after a restart they are already enforcing. Show that on
         // the first frame (last known count) instead of "Starting…" until the rewrite lands.
         if (app.prefs.engine.value == FirewallEngine.Root && app.prefs.firewallEnabled.value &&
-            app.shell.root.value == RootState.Granted && !FirewallService.active.value
+            (app.shell.root.value == RootState.Granted || chain.hasRules) && !FirewallService.active.value
         ) FirewallService.report(active = true, blocking = last.getInt(KEY_LAST, 0))
         runCatching { cm.registerNetworkCallback(request, callback) }
         // Wakes the process when a network comes up while B00M isn't running, so tun rules follow it.
@@ -70,8 +73,12 @@ class RootFirewall(private val app: B00mApp) {
             cm.registerNetworkCallback(request, PendingIntent.getBroadcast(app, 7, Intent(app, NetWake::class.java), flags))
         }
         app.scope.launch {
-            combine(app.prefs.firewallEnabled, app.prefs.engine, app.prefs.rules, app.shell.root, kind) { on, engine, rules, root, k ->
-                Want(on && engine == FirewallEngine.Root, root == RootState.Granted, rules, k)
+            combine(
+                combine(app.prefs.firewallEnabled, app.prefs.engine, app.prefs.rules, ::Triple),
+                app.shell.root, app.shell.state, kind,
+            ) { (on, engine, rules), root, shizuku, k ->
+                Want(on && engine == FirewallEngine.Root, root == RootState.Granted,
+                    shizuku == com.b00m.guard.shizuku.ShizukuState.Ready, rules, k)
             }
                 .distinctUntilChanged()
                 .collectLatest { want ->
@@ -103,20 +110,21 @@ class RootFirewall(private val app: B00mApp) {
 
     private data class Net(val kind: NetworkKind, val cellular: String?)
 
-    private data class Want(val enforce: Boolean, val root: Boolean, val rules: Rules, val net: Net) {
+    private data class Want(val enforce: Boolean, val root: Boolean, val shizuku: Boolean, val rules: Rules, val net: Net) {
         val kind get() = net.kind
     }
 
     private var installed = false
     private var cleaned = false
-    private var routed: Set<Int> = emptySet()
-
     private suspend fun apply(want: Want) {
         if (!want.root) {
             log.stop()
+            if (want.shizuku) return applyChain(want)
             if (want.enforce) FirewallService.report(active = false, blocking = 0)
             return
         }
+        // Root is back: the kernel rules below take over from the Shizuku deny list.
+        if (chain.hasRules) chain.clear()
         if (!want.enforce) {
             log.stop()
             // Clear leftovers once per process (e.g. after switching back to VPN mode), then stay idle.
@@ -135,18 +143,16 @@ class RootFirewall(private val app: B00mApp) {
             }.toSet()
             val r = want.rules
             Triple(uidsOf(r.blockedOn(NetworkKind.Wifi)), uidsOf(r.blockedOn(NetworkKind.Cellular)),
-                if (r.lockdown) uidsOf(r.lockdownAllow) + android.os.Process.myUid() else null) to uidsOf(r.preferData - r.blockedOn(NetworkKind.Cellular))
-        }.let { (blocks, prefer) -> routed = prefer; blocks }
-        // Routes only matter on Wi-Fi: on mobile data every app already uses it.
-        val routeVia = want.net.cellular.takeIf { want.kind == NetworkKind.Wifi && uids.third == null }
+                if (r.lockdown) uidsOf(r.lockdownAllow) + android.os.Process.myUid() else null)
+        }
+        // Prefer mobile data is Android's own setting now (DataPreference); this drops rules older builds added.
         val result = app.shell.run(
-            Iptables.script(uids.first, uids.second, uids.third, want.kind) + "\n" + Routes.script(routed, routeVia) +
+            Iptables.script(uids.first, uids.second, uids.third, want.kind) + "\n" + Routes.remove() +
                 "\n" + Iptables.verify(),
             rootOnly = true,
         )
         if (result.ok) {
             installed = true
-            if (routed.isNotEmpty()) Log.i(TAG, "Routed ${routed.size} apps via ${routeVia ?: "default (no mobile data)"}")
             val blocking = if (uids.third != null) -1 else (uids.first + uids.second).size
             FirewallService.report(active = true, blocking = blocking)
             last.edit().putInt(KEY_LAST, blocking).apply()
@@ -156,6 +162,27 @@ class RootFirewall(private val app: B00mApp) {
             FirewallService.report(active = false, blocking = 0)
             Log.w(TAG, "Root rules failed: ${result.out.take(300)}")
         }
+    }
+
+    /** Shizuku without root: Android's per-app deny list. A deny covers every network, so it follows the current one. */
+    private suspend fun applyChain(want: Want) {
+        if (!want.enforce) {
+            if (chain.hasRules) chain.clear()
+            if (app.prefs.engine.value == FirewallEngine.Root) FirewallService.report(active = false, blocking = 0)
+            return
+        }
+        val r = want.rules
+        // No network: nothing can leave anyway. Keep the current list instead of lifting every block.
+        if (want.kind == NetworkKind.None && !r.lockdown) return
+        val deny = if (r.lockdown) {
+            val apps = app.apps.apps.filterNotNull().first()
+            apps.filter { it.usesInternet }.mapTo(HashSet()) { it.pkg } - r.lockdownAllow
+        } else r.blockedNow(want.kind, want.net.cellular != null)
+        if (chain.apply(deny)) {
+            val blocking = if (r.lockdown) -1 else deny.size
+            FirewallService.report(active = true, blocking = blocking)
+            last.edit().putInt(KEY_LAST, blocking).apply()
+        } else FirewallService.report(active = false, blocking = 0)
     }
 
     private val last by lazy { app.getSharedPreferences("b00m_root", Context.MODE_PRIVATE) }

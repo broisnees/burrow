@@ -288,27 +288,6 @@ fun AppDetailScreen(
                             change({ it.copy(backgroundDataAllowed = allow) }) { controls.setBackgroundData(app.uid, allow) }
                         },
                     )
-                    if (controls.packageNetworkingSupported) {
-                        RowSeparator(66.dp)
-                        ToggleRow(
-                            "All networks", d?.networkingAllowed?.takeIf { ready && d.chainEnabled == true }, enabled = ready, interactive = !busy,
-                            icon = Icons.Rounded.PublicOff,
-                            description = when {
-                                !ready -> "Requires root or Shizuku"
-                                d?.chainEnabled == false -> "Android’s network filter is off"
-                                d?.networkingAllowed == null || d.chainEnabled == null -> "Unavailable on this device"
-                                else -> "System network rule, independent of the VPN"
-                            },
-                            onChange = { allow ->
-                                change({ it.copy(networkingAllowed = allow) }) { controls.setNetworking(app.pkg, allow) }
-                            },
-                        )
-                        if (ready && d?.chainEnabled == false && d.networkingAllowed != null) {
-                            ActionRow("Enable system filter", onClick = {
-                                pending = "This enables Android’s device-wide network filter. Existing deny rules for other apps will also take effect." to controls::enableChain
-                            })
-                        }
-                    }
                 }
             }
 

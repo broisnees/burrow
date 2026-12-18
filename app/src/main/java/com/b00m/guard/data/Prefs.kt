@@ -60,6 +60,16 @@ data class Rules(
         NetworkKind.None -> emptySet()
     }
 
+    /**
+     * Apps to cut off right now. On Wi-Fi, an app that prefers mobile data really runs on mobile data
+     * while it is up, so its mobile data switch decides, not its Wi-Fi one.
+     */
+    fun blockedNow(network: NetworkKind, cellularUp: Boolean): Set<String> {
+        if (network != NetworkKind.Wifi || !cellularUp || preferData.isEmpty()) return blockedOn(network)
+        val onData = preferData
+        return (blockedOn(NetworkKind.Wifi) - onData) + (blockedOn(NetworkKind.Cellular) intersect onData)
+    }
+
     fun networkMode(pkg: String): NetMode {
         val w = pkg in wifiBlocked
         val d = pkg in dataBlocked

@@ -113,6 +113,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Another app set as Always-on VPN, if any. Read directly when allowed, else through root or Shizuku. */
+    private suspend fun otherAlwaysOnVpn(): String? {
+        val direct = runCatching { android.provider.Settings.Secure.getString(contentResolver, "always_on_vpn_app") }.getOrNull()
+        val pkg = direct ?: if (b00m.shell.ready) b00m.system.alwaysOnVpnApp() else null
+        return pkg?.takeIf { it.isNotBlank() && it != "null" && it != packageName }
+    }
+
+    private fun labelOf(pkg: String) =
+        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+
     override fun onResume() {
         super.onResume()
         b00m.shell.recheck()
@@ -166,15 +176,35 @@ class MainActivity : ComponentActivity() {
             if (VpnService.prepare(this) == null) FirewallService.start(this)
         }
         val setFirewall: (Boolean) -> Unit = { on ->
-            if (!FirewallService.setEnabled(this, on)) VpnService.prepare(this)?.let { vpnConsent.launch(it) }
+            if (!on || prefs.engine.value != com.b00m.guard.data.FirewallEngine.Vpn) FirewallService.setEnabled(this, on)
+            else b00m.scope.launch {
+                // Android runs one VPN at a time and an Always-on VPN (Tailscale, say) holds the slot.
+                val other = otherAlwaysOnVpn()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    when {
+                        other != null && b00m.shell.ready -> {
+                            FirewallService.switchEngine(this@MainActivity, com.b00m.guard.data.FirewallEngine.Root)
+                            prefs.setFirewallEnabled(true)
+                            com.b00m.guard.ui.toast(this@MainActivity, "${labelOf(other)} holds the VPN slot, so Burrow blocks in Android's firewall instead")
+                        }
+                        other != null -> com.b00m.guard.ui.toast(this@MainActivity,
+                            "${labelOf(other)} is your Always-on VPN, so Burrow's VPN can't start. Connect Shizuku or root, or turn off Always-on in VPN settings.")
+                        !FirewallService.setEnabled(this@MainActivity, true) -> VpnService.prepare(this@MainActivity)?.let { vpnConsent.launch(it) }
+                    }
+                }
+            }
         }
-        // Root gone (turned off, revoked, or a phone with only Shizuku): the kernel engine can't run, so
+        // Kernel mode needs root or Shizuku. With neither (Shizuku stops at every reboot unless rooted),
         // keep the rules enforced through the VPN engine instead of sitting on "Starting…".
         val engine by prefs.engine.collectAsStateWithLifecycle()
-        LaunchedEffect(root, engine, firewallEnabled) {
-            if (engine != com.b00m.guard.data.FirewallEngine.Root || !firewallEnabled) return@LaunchedEffect
-            if (root == com.b00m.guard.shizuku.RootState.Granted || root == com.b00m.guard.shizuku.RootState.Checking) return@LaunchedEffect
-            com.b00m.guard.ui.toast(this@MainActivity, "Root is off, so the firewall now runs as a VPN")
+        LaunchedEffect(root, shizuku, engine, firewallEnabled) {
+            fun lost() = prefs.engine.value == com.b00m.guard.data.FirewallEngine.Root && prefs.firewallEnabled.value &&
+                b00m.shell.root.value.let { it != com.b00m.guard.shizuku.RootState.Granted && it != com.b00m.guard.shizuku.RootState.Checking } &&
+                b00m.shell.state.value != ShizukuState.Ready
+            if (!lost()) return@LaunchedEffect
+            kotlinx.coroutines.delay(4000) // Shizuku's binder and su both answer a moment after launch.
+            if (!lost()) return@LaunchedEffect
+            com.b00m.guard.ui.toast(this@MainActivity, "Root and Shizuku are off, so the firewall now runs as a VPN")
             if (!FirewallService.switchEngine(this@MainActivity, com.b00m.guard.data.FirewallEngine.Vpn)) {
                 VpnService.prepare(this@MainActivity)?.let { vpnConsent.launch(it) }
             }

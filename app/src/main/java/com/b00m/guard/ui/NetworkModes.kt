@@ -21,7 +21,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.b00m.guard.B00mApp
-import com.b00m.guard.data.FirewallEngine
 import com.b00m.guard.data.NetMode
 import kotlinx.coroutines.launch
 
@@ -58,20 +57,17 @@ fun ConnectionRow(pkg: String, mode: NetMode, firewallEnabled: Boolean) {
 fun NetworkModeSheet(pkg: String, current: NetMode, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val b00m = context.applicationContext as B00mApp
-    val engine by b00m.prefs.engine.collectAsStateWithLifecycle()
-    val root = engine == FirewallEngine.Root
     val scope = rememberCoroutineScope()
     var alwaysOn by remember { mutableStateOf(b00m.system.mobileDataAlwaysOn()) }
-    val routes = if (root) "" else " Needs Root firewall mode to switch networks; in VPN mode it's only cut off on Wi-Fi."
 
     Sheet(onDismiss, "Connection", "Which networks this app may use.") { close ->
         SheetGroup {
             val options = listOf(
-                Choice(NetMode.Both, NetMode.Both.label, "Android's normal choice: Wi-Fi when connected.", NetMode.Both.icon),
-                Choice(NetMode.WifiOnly, NetMode.WifiOnly.label, "Never touches mobile data. Good for video and big downloads.", NetMode.WifiOnly.icon),
-                Choice(NetMode.DataOnly, NetMode.DataOnly.label, "Always on mobile data, even when Wi-Fi is on. Never uses Wi-Fi. Good for banking.$routes", NetMode.DataOnly.icon),
-                Choice(NetMode.PreferData, NetMode.PreferData.label, "Mobile data while it's on, Wi-Fi as a fallback.$routes", NetMode.PreferData.icon),
-                Choice(NetMode.Off, NetMode.Off.label, "Blocked on every network.", NetMode.Off.icon),
+                Choice(NetMode.Both, NetMode.Both.label, "Wi-Fi when connected, else mobile data.", NetMode.Both.icon),
+                Choice(NetMode.WifiOnly, NetMode.WifiOnly.label, "Never uses mobile data.", NetMode.WifiOnly.icon),
+                Choice(NetMode.DataOnly, NetMode.DataOnly.label, "Mobile data even on Wi-Fi. Good for banking.", NetMode.DataOnly.icon),
+                Choice(NetMode.PreferData, NetMode.PreferData.label, "Mobile data first, Wi-Fi as a fallback.", NetMode.PreferData.icon),
+                Choice(NetMode.Off, NetMode.Off.label, "Blocked everywhere.", NetMode.Off.icon),
             )
             options.forEachIndexed { i, o ->
                 if (i > 0) RowSeparator(66.dp)
@@ -79,7 +75,7 @@ fun NetworkModeSheet(pkg: String, current: NetMode, onDismiss: () -> Unit) {
                     selected = o.value == current)
             }
         }
-        if (root && !alwaysOn) {
+        if (!alwaysOn && (current == NetMode.DataOnly || current == NetMode.PreferData)) {
             SheetGroup {
                 SheetRow(
                     "Keep mobile data on behind Wi-Fi",
@@ -89,14 +85,10 @@ fun NetworkModeSheet(pkg: String, current: NetMode, onDismiss: () -> Unit) {
                             else toast(context, "Needs root or Shizuku. Or turn on Developer options → Mobile data always active.")
                         }
                     },
-                    "The two mobile data modes need it. Without it, those apps fall back to Wi-Fi or wait.",
+                    "The mobile data modes need it.",
                     Icons.Rounded.SignalCellularAlt, color = LocalTokens.current.primary,
                 )
             }
         }
-        Text(
-            "Your Wi-Fi and Mobile data switches on Home follow this choice.",
-            style = Type.sm, color = LocalTokens.current.foregroundSecondary, modifier = Modifier.padding(horizontal = 8.dp),
-        )
     }
 }

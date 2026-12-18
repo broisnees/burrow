@@ -139,9 +139,9 @@ fun SettingsScreen(
             item(key = "firewall") {
                 Section(
                     title = "Firewall",
-                    footer = "VPN mode: turn on Always-on VPN for Burrow so blocks survive restarts. Android allows one VPN at a time. Root mode needs no VPN, so Tailscale and other VPN apps keep working, and blocks come back by themselves after a restart.",
+                    footer = "Kernel mode needs no VPN, so Tailscale keeps working. With Shizuku, reconnect it after each restart; with root, blocks come back by themselves.",
                 ) {
-                    FirewallModeRow(root == RootState.Granted)
+                    FirewallModeRow(root == RootState.Granted || shizuku == ShizukuState.Ready)
                     RowSeparator(66.dp)
                     NewAppGuardRow()
                     RowSeparator(66.dp)

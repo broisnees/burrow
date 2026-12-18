@@ -89,12 +89,16 @@ fun Sheet(
                 Text(title, style = Type.heading, color = t.foreground)
                 if (subtitle != null) Text(subtitle, style = Type.sm, color = t.foregroundSecondary)
             }
-            Column(
-                Modifier
-                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) { content(close) }
+            // No stretch overscroll: a sheet that fits never moves under a tap, and a long one stops dead at its ends.
+            @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.LocalOverscrollConfiguration provides null) {
+                Column(
+                    Modifier
+                        .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) { content(close) }
+            }
         }
     }
 }

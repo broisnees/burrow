@@ -313,12 +313,12 @@ fun FirewallModeRow(root: Boolean) {
         ChoiceSheet(
             "Firewall mode",
             listOf(
-                Choice(FirewallEngine.Vpn, "VPN", "Works without root. Uses Android's one VPN slot, so Tailscale and other VPNs can't run at the same time. Logs blocked attempts.", Icons.Rounded.VpnKey),
-                Choice(FirewallEngine.Root, "Root", if (root) "Blocks in the kernel firewall. Tailscale and other VPNs keep working. Uses no battery while idle." else "Needs root access. Connect root above first.", Icons.Rounded.Memory),
+                Choice(FirewallEngine.Vpn, "VPN", "Works anywhere. Uses Android's one VPN slot, so Tailscale can't run alongside.", Icons.Rounded.VpnKey),
+                Choice(FirewallEngine.Root, "Kernel", if (root) "Android's own firewall, through root or Shizuku. Tailscale keeps working." else "Needs root or Shizuku. Connect one above first.", Icons.Rounded.Memory),
             ),
             engine,
             { e ->
-                if (e == FirewallEngine.Root && !root) { toast(context, "Connect root first"); return@ChoiceSheet }
+                if (e == FirewallEngine.Root && !root) { toast(context, "Connect root or Shizuku first"); return@ChoiceSheet }
                 if (!com.b00m.guard.firewall.FirewallService.switchEngine(context, e)) {
                     b00m.prefs.setFirewallEnabled(false)
                     toast(context, "Turn the firewall on again to give Burrow VPN permission")
@@ -329,7 +329,7 @@ fun FirewallModeRow(root: Boolean) {
         )
     }
     ActionRow("Firewall mode", icon = if (engine == FirewallEngine.Root) Icons.Rounded.Memory else Icons.Rounded.VpnKey,
-        description = if (engine == FirewallEngine.Root) "Root · other VPNs like Tailscale can run" else "VPN · blocks other VPN apps",
+        description = if (engine == FirewallEngine.Root) "Kernel · Tailscale can run alongside" else "VPN · other VPN apps can't run",
         onClick = { picking = true })
     if (engine == FirewallEngine.Root && alwaysOn == context.packageName) {
         RowSeparator(66.dp)
