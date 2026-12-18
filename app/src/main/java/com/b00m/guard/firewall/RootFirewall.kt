@@ -95,6 +95,7 @@ class RootFirewall(private val app: B00mApp) {
 
     private suspend fun apply(want: Want) {
         if (!want.root) {
+            log.stop()
             if (want.enforce) FirewallService.report(active = false, blocking = 0)
             return
         }

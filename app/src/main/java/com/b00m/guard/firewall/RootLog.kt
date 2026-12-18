@@ -1,62 +1,74 @@
 package com.b00m.guard.firewall
 
-import android.system.Os
+import android.os.SystemClock
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import android.util.Log
 import com.b00m.guard.B00mApp
 import java.io.File
 import java.net.InetAddress
 
-/**
- * Activity log for the root firewall. Rejected packets are copied by the kernel (NFLOG) to a tiny
- * native helper running as root, which writes "<uid> <hex>" lines into a named pipe that this class
- * reads. The helper is started through the existing root session, so there is no extra root prompt,
- * and it exits by itself when this process (the pipe's reader) dies.
- *
- * Cost: one thread blocked in read() while idle; per blocked packet, a hex decode and a parse.
- */
+/** Keep a dedicated stream open only while the root firewall is active. */
 class RootLog(private val app: B00mApp) {
-    @Volatile private var thread: Thread? = null
-    private val pipe by lazy { File(app.filesDir, "rootlog.pipe") }
+    private val connected = MutableStateFlow(false)
+    val ready = connected.asStateFlow()
+    private var reader: Job? = null
+    @Volatile private var process: Process? = null
     private val exe get() = File(app.applicationInfo.nativeLibraryDir, "libb00mlog.so")
 
-    /** Recent flows (uid + protocol + source port) so retransmits are logged once. */
-    private val seen = object : LinkedHashMap<Long, Unit>(64, .75f, false) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Unit>?) = size > 256
-    }
-    private val names = HashMap<Int, String>()
-
-    suspend fun start() {
-        if (thread?.isAlive == true) return
-        if (!exe.exists()) { Log.w(TAG, "log helper missing at $exe"); return }
-        if (!pipe.exists()) runCatching { Os.mkfifo(pipe.absolutePath, 0x180 /* 0600 */) }
-            .onFailure { Log.w(TAG, "mkfifo failed", it); return }
-        // Reader first: opening a FIFO blocks until both ends are open, in either order.
-        thread = Thread(::read, "b00m-rootlog").apply { isDaemon = true; start() }
-        val r = app.shell.run(
-            "pkill -f libb00mlog.so 2>/dev/null; (setsid '${exe.absolutePath}' ${Iptables.LOG_GROUP} > '${pipe.absolutePath}' 2>/dev/null &) ; true",
-            rootOnly = true,
-        )
-        if (!r.ok) Log.w(TAG, "log helper start failed: ${r.out.take(200)}")
+    fun start() {
+        if (reader?.isActive == true) return
+        reader = app.scope.launch(Dispatchers.IO) {
+            var retry = 1000L
+            while (isActive) {
+                try {
+                    // A pipe owned by this process gives us EOF if the helper exits.
+                    val child = ProcessBuilder("su", "-c", "exec '${exe.absolutePath}' ${Iptables.LOG_GROUP}")
+                        .redirectErrorStream(true).start()
+                    process = child
+                    ensureActive()
+                    val seen = RecentAttempts()
+                    val names = HashMap<Int, String>()
+                    child.inputStream.bufferedReader().useLines { lines ->
+                        for (line in lines) {
+                            ensureActive()
+                            if (line == "ready") {
+                                connected.value = true
+                                Log.i(TAG, "Root activity listener ready")
+                            } else if (connected.value) {
+                                handle(line, seen, names)
+                            } else {
+                                Log.w(TAG, "Activity startup: ${line.take(120)}")
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Activity reader failed", e)
+                } finally {
+                    process?.destroy()
+                    process = null
+                    connected.value = false
+                }
+                ensureActive()
+                Log.w(TAG, "Activity reader stopped, retrying in ${retry}ms")
+                delay(retry)
+                retry = (retry * 2).coerceAtMost(30000L)
+            }
+        }
     }
 
     suspend fun stop() {
-        if (thread == null) return
-        app.shell.run("pkill -f libb00mlog.so 2>/dev/null; true", rootOnly = true)
-        thread = null
+        val job = reader ?: return
+        job.cancel()
+        process?.destroy()
+        job.join()
+        reader = null
     }
 
-    private fun read() {
-        try {
-            pipe.inputStream().bufferedReader().useLines { lines ->
-                for (line in lines) handle(line)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "log reader stopped", e)
-        }
-        if (thread === Thread.currentThread()) thread = null
-    }
-
-    private fun handle(line: String) {
+    private fun handle(line: String, seen: RecentAttempts, names: MutableMap<Int, String>) {
         val space = line.indexOf(' ')
         if (space <= 0) return // "ready" and noise.
         val uid = line.substring(0, space).toIntOrNull() ?: return
@@ -71,8 +83,7 @@ class RootLog(private val app: B00mApp) {
         }
         val p = Packets.parse(bytes, bytes.size) ?: return
         if (!p.opensFlow && p.dnsName == null) return
-        val key = (uid.toLong() shl 32) or (p.proto.toLong() shl 16) or p.srcPort.toLong()
-        if (p.dnsName == null && seen.put(key, Unit) != null) return
+        if (p.dnsName == null && seen.duplicate(uid, p, SystemClock.elapsedRealtime())) return
         val pkg = names.getOrPut(uid) { app.packageManager.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid" }
         val proto = when {
             p.dnsName != null -> "DNS"
@@ -84,4 +95,19 @@ class RootLog(private val app: B00mApp) {
     }
 
     companion object { private const val TAG = "B00mFirewall" }
+}
+
+/** Ignore immediate retransmissions, but allow a reused socket to be counted again. */
+internal class RecentAttempts {
+    private data class Flow(val uid: Int, val protocol: Int, val source: Int, val host: String, val port: Int)
+    private val seen = object : LinkedHashMap<Flow, Long>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Flow, Long>?) = size > 256
+    }
+    fun duplicate(uid: Int, packet: PacketInfo, now: Long): Boolean {
+        val key = Flow(uid, packet.proto, packet.srcPort, packet.dst.toString(Charsets.ISO_8859_1), packet.dstPort)
+        val previous = seen[key]
+        if (previous != null && now - previous < 3000L) return true
+        seen[key] = now
+        return false
+    }
 }
