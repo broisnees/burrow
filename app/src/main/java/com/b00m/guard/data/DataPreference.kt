@@ -30,7 +30,7 @@ class DataPreference(private val app: B00mApp) {
         started = true
         app.scope.launch {
             combine(app.prefs.rules, app.shell.root, app.shell.state) { r, _, _ ->
-                (r.preferData - r.blockedOn(NetworkKind.Cellular)) to app.shell.ready
+                (r.onMobileData - r.blockedOn(NetworkKind.Cellular)) to app.shell.ready
             }.distinctUntilChanged().collectLatest { (pkgs, ready) ->
                 if (!ready) return@collectLatest
                 delay(150) // Coalesce quick edits into one write.
@@ -50,7 +50,7 @@ class DataPreference(private val app: B00mApp) {
         if (next == current && want == mine) return
         val r = app.shell.run(
             if (next.isEmpty()) "settings delete secure $SETTING >/dev/null"
-            else "settings put secure $SETTING ${next.sorted().joinToString(";")}"
+            else "settings put secure $SETTING '${next.sorted().joinToString(";")}'"
         )
         if (r.ok) {
             sp.edit().putStringSet(KEY_MINE, want.mapTo(HashSet()) { it.toString() }).apply()

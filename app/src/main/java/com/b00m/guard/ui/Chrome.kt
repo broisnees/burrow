@@ -121,7 +121,7 @@ fun <T> Segmented(
     val index = options.indexOfFirst { it.first == selected }
     val slide by animateFloatAsState(index.coerceAtLeast(0).toFloat(), spring(dampingRatio = 0.86f, stiffness = 700f), label = "thumb")
     BoxWithConstraints(
-        modifier.fillMaxWidth().heightIn(min = 48.dp).background(t.groupedCard, RoundedCornerShape(16.dp)).padding(4.dp),
+        modifier.fillMaxWidth().heightIn(min = 48.dp).background(t.selected, CircleShape).padding(4.dp),
     ) {
         val cell = maxWidth / options.size
         if (index >= 0) {
@@ -129,8 +129,8 @@ fun <T> Segmented(
                 Modifier
                     .graphicsLayer { translationX = cell.toPx() * slide }
                     .matchParentSize().padding(end = cell * (options.size - 1))
-                    .shadow(if (t.dark) 0.dp else 1.dp, RoundedCornerShape(12.dp), clip = false)
-                    .background(t.thumb, RoundedCornerShape(12.dp)),
+                    .shadow(if (t.dark) 0.dp else 1.dp, CircleShape, clip = false)
+                    .background(t.thumb, CircleShape),
             )
         }
         Row(Modifier.fillMaxWidth().selectableGroup()) {
@@ -149,7 +149,7 @@ fun <T> Segmented(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
-                        label, style = if (on) Type.smMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) else Type.smMedium,
+                        label, style = if (on) Type.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) else Type.bodyMedium,
                         color = if (on) t.foreground else t.foregroundSecondary,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )

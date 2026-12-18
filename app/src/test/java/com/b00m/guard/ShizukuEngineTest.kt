@@ -21,6 +21,16 @@ class ShizukuEngineTest {
         assertEquals(setOf("game"), rules.blockedNow(NetworkKind.Wifi, cellularUp = true))
     }
 
+    @Test fun wifiBlockedAppMovesToMobileDataInsteadOfLosingInternet() {
+        val r = Rules().copy(wifiBlocked = setOf("nbank"))
+        assertEquals(emptySet<String>(), r.blockedNow(NetworkKind.Wifi, cellularUp = true))
+        assertEquals(setOf("nbank"), r.blockedNow(NetworkKind.Wifi, cellularUp = false))
+        assertTrue("nbank" in r.onMobileData)
+        val both = r.copy(dataBlocked = setOf("nbank"))
+        assertEquals(setOf("nbank"), both.blockedNow(NetworkKind.Wifi, cellularUp = true))
+        assertFalse("nbank" in both.onMobileData)
+    }
+
     @Test fun onWifiWithoutMobileDataAWifiBlockedAppIsCut() {
         assertEquals(setOf("bank", "game"), rules.blockedNow(NetworkKind.Wifi, cellularUp = false))
     }
@@ -36,6 +46,7 @@ class ShizukuEngineTest {
         assertTrue(lines[1].contains("set-package-networking-enabled false 'a.app'"))
         assertTrue(lines[2].contains("set-package-networking-enabled false 'b.app'"))
         assertTrue(lines[3].contains("set-package-networking-enabled true 'c.app'"))
+        assertTrue(lines[3].contains("get-package-networking-enabled 'c.app'"))
         assertFalse(s.contains("reboot"))
         assertFalse(Chain.script(emptySet(), setOf("c.app")).contains("set-chain3-enabled"))
     }

@@ -82,7 +82,11 @@ object Chain {
         if (deny.isNotEmpty()) appendLine("cmd connectivity set-chain3-enabled true || echo $FAIL$CHAIN")
         fun line(pkg: String, enabled: Boolean) {
             if (!PKG.matches(pkg)) return
-            appendLine("cmd connectivity set-package-networking-enabled $enabled ${Shell.q(pkg)} >/dev/null 2>&1 || echo $FAIL$pkg")
+            val q = Shell.q(pkg)
+            // Allowing an app that has no deny entry (never blocked, or another user's copy) errors out, so a
+            // failure only counts if the app really is still denied afterwards.
+            val check = if (enabled) " || cmd connectivity get-package-networking-enabled $q 2>/dev/null | grep -q ':allow'" else ""
+            appendLine("{ cmd connectivity set-package-networking-enabled $enabled $q >/dev/null 2>&1$check; } || echo $FAIL$pkg")
         }
         deny.sorted().forEach { line(it, false) }
         allow.sorted().forEach { line(it, true) }

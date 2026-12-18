@@ -92,9 +92,12 @@ fun ActivityScreen(
     val ready by app.rootFirewall.log.ready.collectAsStateWithLifecycle()
     val active by com.b00m.guard.firewall.FirewallService.active.collectAsStateWithLifecycle()
     val rules by app.prefs.rules.collectAsStateWithLifecycle()
+    val rootOn = app.shell.root.collectAsStateWithLifecycle().value == com.b00m.guard.shizuku.RootState.Granted
     val status = when {
         !firewallOn -> "Turn on the firewall to log new attempts."
         !active -> "Waiting for the firewall to connect."
+        engine == com.b00m.guard.data.FirewallEngine.Root && !rootOn ->
+            "Blocking works with Shizuku, but Android only shares blocked attempts with root or in VPN mode."
         engine == com.b00m.guard.data.FirewallEngine.Root && !ready -> "Connecting to the root activity log…"
         !rules.lockdown && rules.restricted.isEmpty() -> "No active app blocks. Block Wi-Fi or data for an app to see its connection attempts."
         else -> "Listening for blocked connections. Open a restricted app on the network you blocked."

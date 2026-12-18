@@ -111,7 +111,8 @@ class FirewallService : VpnService() {
         // Apply immediately, keeping only the newest pending policy during a rebuild.
         combine(networkKind, cellularUp, app.prefs.rules) { kind, cell, rules ->
             if (rules.lockdown) Policy(kind, true, rules.lockdownAllow)
-            else Policy(kind, false, rules.blockedNow(kind, cell))
+            // Apps move to mobile data only if root or Shizuku could tell Android to (DataPreference).
+            else Policy(kind, false, rules.blockedNow(kind, cell && app.shell.ready))
         }
             .distinctUntilChanged()
             .conflate()

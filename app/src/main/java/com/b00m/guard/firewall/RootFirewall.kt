@@ -84,6 +84,13 @@ class RootFirewall(private val app: B00mApp) {
                 .collectLatest { want ->
                     delay(120) // Coalesce bursts of rule edits and network flaps into one rewrite.
                     apply(want)
+                    // A failed write (Shizuku restarting, netd busy) is retried, so it never sits on "Starting…".
+                    var wait = 3_000L
+                    while (!lastOk) {
+                        delay(wait)
+                        apply(want)
+                        wait = (wait * 3).coerceAtMost(60_000L)
+                    }
                 }
         }
         // After a restart the kernel rules are gone; reconnect root (only if approved before) to rewrite them.
@@ -116,7 +123,10 @@ class RootFirewall(private val app: B00mApp) {
 
     private var installed = false
     private var cleaned = false
+    @Volatile private var lastOk = true
+
     private suspend fun apply(want: Want) {
+        lastOk = true
         if (!want.root) {
             log.stop()
             if (want.shizuku) return applyChain(want)
@@ -159,6 +169,7 @@ class RootFirewall(private val app: B00mApp) {
             Log.i(TAG, "Root rules applied: wifi=${uids.first.size} data=${uids.second.size} lockdown=${uids.third != null} network=${want.kind}")
             log.start()
         } else {
+            lastOk = false
             FirewallService.report(active = false, blocking = 0)
             Log.w(TAG, "Root rules failed: ${result.out.take(300)}")
         }
@@ -182,7 +193,10 @@ class RootFirewall(private val app: B00mApp) {
             val blocking = if (r.lockdown) -1 else deny.size
             FirewallService.report(active = true, blocking = blocking)
             last.edit().putInt(KEY_LAST, blocking).apply()
-        } else FirewallService.report(active = false, blocking = 0)
+        } else {
+            lastOk = false
+            FirewallService.report(active = false, blocking = 0)
+        }
     }
 
     private val last by lazy { app.getSharedPreferences("b00m_root", Context.MODE_PRIVATE) }

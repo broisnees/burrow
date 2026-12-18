@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
@@ -172,6 +173,9 @@ class MainActivity : ComponentActivity() {
         val usageList = rememberLazyListState()
         val settingsList = rememberLazyListState()
 
+        val tapScope = androidx.compose.runtime.rememberCoroutineScope()
+        val tabTaps = remember { TabTaps() }
+        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
         val vpnConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (VpnService.prepare(this) == null) FirewallService.start(this)
         }
@@ -280,10 +284,34 @@ class MainActivity : ComponentActivity() {
                         TabItem(Tab.Settings, "Settings", Icons.Rounded.Settings),
                     ),
                     tab,
-                ) { focus.clearFocus(); tab = it }
+                ) { picked ->
+                    focus.clearFocus()
+                    if (picked != tab) { tabTaps.count = 0; tab = picked; return@BottomBar }
+                    // Tap the current tab: back to the top. Three quick taps: to the bottom.
+                    val now = android.os.SystemClock.uptimeMillis()
+                    tabTaps.count = if (now - tabTaps.at < 450) tabTaps.count + 1 else 1
+                    tabTaps.at = now
+                    val list = when (picked) {
+                        Tab.Apps -> appsList
+                        Tab.Usage -> usageList
+                        Tab.Activity -> activityList
+                        Tab.Settings -> settingsList
+                    }
+                    when (tabTaps.count) {
+                        1 -> tapScope.launch { list.animateScrollToItem(0) }
+                        3 -> tapScope.launch {
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            val last = list.layoutInfo.totalItemsCount - 1
+                            if (last >= 0) list.scrollToItem(last, Int.MAX_VALUE / 2)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 enum class Tab { Apps, Usage, Activity, Settings }
+
+/** Taps on the already-selected tab, for tap-to-top and triple-tap-to-bottom. Plain fields: no recomposition. */
+private class TabTaps { var count = 0; var at = 0L }
