@@ -39,6 +39,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.PublicOff
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -79,26 +82,31 @@ fun UsageScreen(
     val b00m = context.applicationContext as B00mApp
     val scope = rememberCoroutineScope()
     val usage by b00m.usage.today.collectAsStateWithLifecycle()
-    val week by b00m.usage.week.collectAsStateWithLifecycle()
+    val history by b00m.usage.history.collectAsStateWithLifecycle()
     var tick by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(tick) {
-        val job = scope.launch { b00m.usage.refresh(); b00m.usage.refreshWeek() }
+        val job = scope.launch { b00m.usage.refresh(); b00m.usage.refreshHistory() }
         onPauseOrDispose { job.cancel() }
     }
-    var day by rememberSaveable { mutableIntStateOf(6) }
     var metric by persistedEnum("usage_metric", Metric.Time)
+    var range by persistedEnum("usage_range", Range.Week)
+    // Bars for the chosen range: days for 7 and 30, weeks for 3 months. Recomputed only when data or range change.
+    val periods = remember(history, range) { history?.let { periodsOf(it, range) } }
+    var sel by rememberSaveable(range) { mutableIntStateOf(Int.MAX_VALUE) }
+    val selIndex = periods?.let { sel.coerceIn(0, it.lastIndex) } ?: 0
+    val selected = periods?.getOrNull(selIndex)
+    val isCurrent = periods != null && selIndex == periods.lastIndex
 
     val byPkg = remember(apps) { apps.orEmpty().associateBy { it.pkg } }
-    val selected = week?.getOrNull(day)
-    val isToday = day == 6
-    // Rows for the selected day: screen time from the week pass; today also gets data per app.
-    val ranked = remember(usage, week, day, metric, byPkg) {
-        val times = week?.getOrNull(day)?.apps.orEmpty()
-        val bytes = if (day == 6) usage.orEmpty() else emptyMap()
+    // Rows for the selected bar. The current day uses the live numbers, which are fresher than the history pass.
+    val ranked = remember(usage, selected, metric, byPkg, range) {
+        val live = isCurrent && range != Range.Quarter
+        val times = selected?.apps.orEmpty()
+        val bytes: Map<String, Long> = if (live) usage.orEmpty().mapValues { it.value.totalBytes } else selected?.appBytes.orEmpty()
         (times.keys + bytes.keys).filter { it in byPkg }
-            .map { it to AppUsage(times[it] ?: 0, bytes[it]?.wifiBytes ?: 0, bytes[it]?.mobileBytes ?: 0) }
+            .map { it to AppUsage(times[it] ?: 0, bytes[it] ?: 0, 0) }
             .filter { (_, u) -> u.foregroundMs > 30_000 || u.totalBytes > 1_000_000 }
-            .sortedByDescending { (_, u) -> if (metric == Metric.Data && day == 6) u.totalBytes else u.foregroundMs }
+            .sortedByDescending { (_, u) -> if (metric == Metric.Data) u.totalBytes else u.foregroundMs }
     }
     val focusing = rules.focusApps.isNotEmpty() && rules.focusApps.all { it in rules.pauses }
     val focusEnd = rules.focusApps.mapNotNull { rules.pauses[it] }.maxOrNull()
@@ -135,29 +143,37 @@ fun UsageScreen(
                 Segmented(listOf(Metric.Time to "Screen time", Metric.Data to "Data"), metric, { metric = it },
                     Modifier.padding(horizontal = 12.dp), icons = listOf(Icons.Rounded.HourglassBottom, Icons.Rounded.DataUsage))
             }
+            item(key = "range") {
+                Segmented(listOf(Range.Week to Range.Week.label, Range.Month to Range.Month.label, Range.Quarter to Range.Quarter.label),
+                    range, { range = it }, Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
+            }
             item(key = "chart") {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
-                    WeekCard(week, day, { day = it }, metric, byPkg)
+                    HistoryCard(periods, selIndex, { sel = it }, metric, range, byPkg)
                 }
             }
-            if (selected != null) item(key = "stats") {
-                val past = week.orEmpty().take(6).filter { it.foregroundMs > 0 }
-                val avg = if (past.isEmpty()) null else past.sumOf { it.foregroundMs } / past.size
-                val top = selected.apps.entries.filter { it.key in byPkg }.maxByOrNull { it.value }
+            if (selected != null && periods != null) item(key = "stats") {
+                // Per day over finished periods, the same ones the chart's average line uses.
+                val time = metric == Metric.Time
+                val counted = periods.dropLast(1).filter { if (time) it.recordedDays == it.days && it.foregroundMs > 0 else it.totalBytes > 0 }
+                val days = counted.sumOf { it.days }
+                val avg = if (days == 0) null else counted.sumOf { if (time) it.foregroundMs else it.totalBytes } / days
+                val top = (if (metric == Metric.Data) selected.appBytes else selected.apps).entries.filter { it.key in byPkg }.maxByOrNull { it.value }
                 Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile("Unlocks", "${selected.unlocks}", Icons.Rounded.LockOpen, Modifier.weight(1f))
-                    StatTile("Daily average", avg?.let(::formatDuration) ?: "–", Icons.Rounded.Insights, Modifier.weight(1f))
-                    StatTile("Most used", top?.let { byPkg[it.key]?.label } ?: "–", Icons.Rounded.Star, Modifier.weight(1f),
+                    StatTile("Unlocks", if (selected.recordedDays > 0) "${selected.unlocks}" else "–", Icons.Rounded.LockOpen, Modifier.weight(1f))
+                    StatTile("Daily average", avg?.let { if (time) formatDuration(it) else formatBytes(it) } ?: "–", Icons.Rounded.Insights, Modifier.weight(1f))
+                    StatTile(if (metric == Metric.Data) "Most data" else "Most used", top?.let { byPkg[it.key]?.label } ?: "–", Icons.Rounded.Star, Modifier.weight(1f),
                         app = top?.key)
                 }
             }
-            if (selected != null && selected.foregroundMs > 0) item(key = "hours") {
+            val hours = selected?.hours
+            if (hours != null && selected.foregroundMs > 0) item(key = "hours") {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
                     Section(title = "Through the day") {
-                        val peak = selected.hours.indices.maxByOrNull { selected.hours[it] } ?: 0
+                        val peak = hours.indices.maxByOrNull { hours[it] } ?: 0
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Busiest around ${hourLabel(peak)} · ${formatDuration(selected.hours[peak])}", style = Type.sm, color = t.foregroundSecondary)
-                            HourChart(selected.hours, "Screen time per hour")
+                            Text("Busiest around ${hourLabel(peak)} · ${formatDuration(hours[peak])}", style = Type.sm, color = t.foregroundSecondary)
+                            HourChart(hours, "Screen time per hour")
                         }
                     }
                 }
@@ -173,11 +189,11 @@ fun UsageScreen(
                 }
             }
             item(key = "h-apps") {
-                SectionHeader(if (isToday) "Today" else selected?.let { dayName(it.start, long = true) } ?: "Apps", ranked.size)
+                SectionHeader(selected?.let { periodTitle(it, isCurrent, long = true) } ?: "Apps", ranked.size)
             }
-            if (metric == Metric.Data && !isToday) item(key = "data-note") {
-                Text("Data per app is shown for today. Earlier days show screen time.", style = Type.footnote,
-                    color = t.foregroundSecondary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            if (selected != null && metric == Metric.Time && selected.recordedDays < selected.days) item(key = "time-note") {
+                Text("Android had already cleared screen time for ${if (selected.days == 1) "this day" else "some of these days"}. Burrow saves every day from now on, so this fills in over time.",
+                    style = Type.footnote, color = t.foregroundSecondary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             }
             items(ranked, key = { it.first }) { (pkg, u) ->
                 val app = byPkg.getValue(pkg)
@@ -198,13 +214,13 @@ fun UsageScreen(
                         Text(app.label, style = Type.bodyMedium, color = t.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             listOfNotNull(
-                                if (metric == Metric.Data && isToday) formatDuration(u.foregroundMs).takeIf { u.foregroundMs > 0 }
+                                if (metric == Metric.Data) formatDuration(u.foregroundMs).takeIf { u.foregroundMs > 0 }
                                 else formatBytes(u.totalBytes).takeIf { u.totalBytes > 0 }, note,
                             ).joinToString(" · "),
                             style = Type.sm, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(if (metric == Metric.Data && isToday) formatBytes(u.totalBytes) else formatDuration(u.foregroundMs),
+                    Text(if (metric == Metric.Data) formatBytes(u.totalBytes) else formatDuration(u.foregroundMs),
                         style = Type.smMedium, color = t.foreground, textAlign = TextAlign.End)
                 }
             }
@@ -267,6 +283,7 @@ private fun FocusCard(
                 if (!focusing) Text("Edit", style = Type.smMedium, color = t.primary)
             }
         }
+        FocusStyleRow(focusing)
         if (focusing) {
             SheetButton("End focus", onEnd, ButtonKind.Neutral)
         } else {
@@ -336,48 +353,96 @@ private fun hourLabel(h: Int) = when {
     else -> "${h - 12} PM"
 }
 
-/** The headline: selected day's total, comparison with the average, the week chart and app shares. */
+/** Range switch for the history card: days for 7 and 30, weeks for 3 months. */
+enum class Range(val label: String) { Week("7 days"), Month("30 days"), Quarter("3 months") }
+
+/** One bar: a day, or a week in the 3-month view. [hours] only for single days. */
+@androidx.compose.runtime.Immutable
+data class Period(
+    val start: Long, val days: Int, val recordedDays: Int, val foregroundMs: Long, val wifiBytes: Long, val mobileBytes: Long,
+    val unlocks: Int, val hours: List<Long>?, val apps: Map<String, Long>, val appBytes: Map<String, Long>,
+) {
+    val totalBytes get() = wifiBytes + mobileBytes
+}
+
+private fun periodsOf(history: List<com.b00m.guard.data.DayUsage>, range: Range): List<Period> {
+    fun of(days: List<com.b00m.guard.data.DayUsage>): Period {
+        val apps = HashMap<String, Long>()
+        val bytes = HashMap<String, Long>()
+        days.forEach { d -> d.apps.forEach { (k, v) -> apps.merge(k, v, Long::plus) }; d.appBytes.forEach { (k, v) -> bytes.merge(k, v, Long::plus) } }
+        return Period(
+            days.first().start, days.size, days.count { it.recorded }, days.sumOf { it.foregroundMs }, days.sumOf { it.wifiBytes },
+            days.sumOf { it.mobileBytes }, days.sumOf { it.unlocks }, days.singleOrNull()?.hours, apps, bytes,
+        )
+    }
+    return when (range) {
+        Range.Week -> history.takeLast(7).map { of(listOf(it)) }
+        Range.Month -> history.takeLast(30).map { of(listOf(it)) }
+        // 13 weeks, the last one ending today.
+        Range.Quarter -> history.takeLast(91).reversed().chunked(7).map { of(it.reversed()) }.reversed()
+    }
+}
+
+private val shortDate get() = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
+
+private fun periodTitle(p: Period, current: Boolean, long: Boolean = false): String = when {
+    p.days == 1 && current -> "Today"
+    p.days == 1 -> dayName(p.start, long)
+    current -> "This week"
+    else -> "Week of " + shortDate.format(java.util.Date(p.start))
+}
+
 @Composable
-private fun WeekCard(week: List<com.b00m.guard.data.DayUsage>?, day: Int, onDay: (Int) -> Unit, metric: Metric, byPkg: Map<String, AppEntry>) {
+private fun HistoryCard(periods: List<Period>?, sel: Int, onSelect: (Int) -> Unit, metric: Metric, range: Range, byPkg: Map<String, AppEntry>) {
     val t = LocalTokens.current
     Section {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (week == null) {
-                Text("Loading your week…", style = Type.sm, color = t.foregroundSecondary)
+            if (periods == null || periods.isEmpty()) {
+                Text("Loading your history…", style = Type.sm, color = t.foregroundSecondary)
                 Box(Modifier.fillMaxWidth().height(172.dp))
                 return@Column
             }
-            val d = week[day]
-            val value: (com.b00m.guard.data.DayUsage) -> Long = { if (metric == Metric.Time) it.foregroundMs else it.totalBytes }
-            val fmt: (Long) -> String = { if (metric == Metric.Time) formatDuration(it) else formatBytes(it) }
-            val past = week.take(6).map(value).filter { it > 0 }
+            val p = periods[sel]
+            val current = sel == periods.lastIndex
+            val time = metric == Metric.Time
+            val value: (Period) -> Long = { if (time) it.foregroundMs else it.totalBytes }
+            val fmt: (Long) -> String = { if (time) formatDuration(it) else formatBytes(it) }
+            // Average over finished bars that have data; the running day or week would drag it down.
+            val past = periods.dropLast(1).filter { (!time || it.recordedDays == it.days) && value(it) > 0 }.map(value)
             val avg = if (past.isEmpty()) null else past.sum() / past.size
-            Text(if (day == 6) "Today" else dayName(d.start, long = true), style = Type.footnote, color = t.foregroundSecondary)
-            Text(fmt(value(d)), style = Type.title, color = t.foreground)
-            val compare = avg?.takeIf { it > 0 }?.let { a ->
-                val pct = ((value(d) - a) * 100 / a).toInt()
+            val unit = if (range == Range.Quarter) "weekly" else "daily"
+            Text(periodTitle(p, current, long = true), style = Type.footnote, color = t.foregroundSecondary)
+            Text(if (time && p.recordedDays == 0) "Not recorded" else fmt(value(p)), style = Type.title, color = t.foreground)
+            val compare = avg?.takeIf { it > 0 && !(time && p.recordedDays == 0) && !current }?.let { a ->
+                val pct = ((value(p) - a) * 100 / a).toInt()
                 when {
-                    pct > 5 -> "$pct% above your daily average" to t.warningForeground
-                    pct < -5 -> "${-pct}% below your daily average" to t.successForeground
-                    else -> "About your daily average" to t.foregroundSecondary
+                    pct > 5 -> "$pct% above your $unit average" to t.warningForeground
+                    pct < -5 -> "${-pct}% below your $unit average" to t.successForeground
+                    else -> "About your $unit average" to t.foregroundSecondary
                 }
-            }
-            if (metric == Metric.Data) Text("Wi-Fi ${formatBytes(d.wifiBytes)} · mobile ${formatBytes(d.mobileBytes)}", style = Type.sm, color = t.foregroundSecondary)
+            } ?: avg?.takeIf { current }?.let { "Your $unit average is ${fmt(it)}" to t.foregroundSecondary }
+            if (!time) Text("Wi-Fi ${formatBytes(p.wifiBytes)} · mobile ${formatBytes(p.mobileBytes)}", style = Type.sm, color = t.foregroundSecondary)
             if (compare != null) Text(compare.first, style = Type.smMedium, color = compare.second)
             Spacer(Modifier.height(12.dp))
-            WeekChart(
-                values = week.map { value(it).toFloat() },
-                labels = week.mapIndexed { i, it -> if (i == 6) "Today" else dayName(it.start) },
-                selected = day, onSelect = onDay, average = avg?.toFloat(),
-                description = "Last 7 days, " + week.joinToString { "${dayName(it.start)} ${fmt(value(it))}" },
-            )
-            if (metric == Metric.Time) {
-                val parts = d.apps.entries.filter { it.key in byPkg }.sortedByDescending { it.value }
-                    .map { byPkg.getValue(it.key).label to it.value }
-                if (parts.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    ShareBar(parts, d.foregroundMs, ::formatDuration)
+            val labels = periods.mapIndexed { i, it ->
+                when (range) {
+                    Range.Week -> if (i == periods.lastIndex) "Today" else dayName(it.start)
+                    // Every 7th day / 4th week, counted back from today so the newest bar is labeled.
+                    Range.Month -> if ((periods.lastIndex - i) % 7 == 0) shortDate.format(java.util.Date(it.start)) else ""
+                    Range.Quarter -> if ((periods.lastIndex - i) % 4 == 0) shortDate.format(java.util.Date(it.start)) else ""
                 }
+            }
+            WeekChart(
+                values = periods.map { value(it).toFloat() },
+                labels = labels,
+                selected = sel, onSelect = onSelect, average = avg?.toFloat(),
+                description = "${range.label}, " + periods.joinToString { "${periodTitle(it, false)} ${fmt(value(it))}" },
+            )
+            val parts = (if (time) p.apps else p.appBytes).entries.filter { it.key in byPkg }.sortedByDescending { it.value }
+                .map { byPkg.getValue(it.key).label to it.value }
+            if (parts.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                ShareBar(parts, if (time) p.foregroundMs else parts.sumOf { it.second }, fmt)
             }
         }
     }
@@ -397,4 +462,53 @@ private fun StatTile(label: String, value: String, icon: androidx.compose.ui.gra
             Text(label, style = Type.caption, color = t.foregroundSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** "While focusing": cut internet only, or also pause or hide the apps. Changes apply to a running Focus too. */
+@Composable
+private fun FocusStyleRow(focusing: Boolean) {
+    val t = LocalTokens.current
+    val b00m = LocalContext.current.applicationContext as B00mApp
+    val style by b00m.focusLock.style.collectAsStateWithLifecycle()
+    val root by b00m.shell.root.collectAsStateWithLifecycle()
+    val access = b00m.shell.ready
+    var open by remember { mutableStateOf(false) }
+    val label = when (style) {
+        com.b00m.guard.data.FocusStyle.Internet -> "Cut internet"
+        com.b00m.guard.data.FocusStyle.Pause -> "Cut internet and pause apps"
+        com.b00m.guard.data.FocusStyle.Hide -> "Cut internet and hide apps"
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = true }
+            .background(t.selected.copy(alpha = if (focusing) 0.25f else 0.5f)).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.SelfImprovement, null, tint = t.foregroundSecondary, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text("While focusing", style = Type.caption, color = t.foregroundSecondary)
+            Text(label, style = Type.smMedium, color = t.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text("Change", style = Type.smMedium, color = t.primary)
+    }
+    if (open) ChoiceSheet(
+        "While focusing",
+        listOf(
+            Choice(com.b00m.guard.data.FocusStyle.Internet, "Cut internet", "Apps open, but can't load anything.", Icons.Rounded.PublicOff),
+            Choice(com.b00m.guard.data.FocusStyle.Pause, "Pause apps",
+                if (access) "Icons turn grey and the apps won't open until Focus ends. Notifications wait too." else "Needs root or Shizuku.",
+                Icons.Rounded.PauseCircle),
+            Choice(com.b00m.guard.data.FocusStyle.Hide, "Hide apps",
+                if (root == com.b00m.guard.shizuku.RootState.Granted) "Gone from your home screen and app drawer until Focus ends. Some launchers put the icon back in the app drawer, not its old home screen spot."
+                else "Needs root. With Shizuku, apps are paused instead.",
+                Icons.Rounded.VisibilityOff),
+        ),
+        style,
+        { s ->
+            if (s != com.b00m.guard.data.FocusStyle.Internet && !access) return@ChoiceSheet
+            b00m.focusLock.setStyle(s)
+        },
+        { open = false },
+        subtitle = "Burrow always brings the apps back when Focus ends.",
+    )
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -53,7 +54,7 @@ fun WeekChart(
 ) {
     val t = LocalTokens.current
     val max = (values.maxOrNull() ?: 0f).coerceAtLeast(average ?: 0f).coerceAtLeast(1e-6f)
-    val anims = remember { List(values.size) { Animatable(0f) } }
+    val anims = remember(values.size) { List(values.size) { Animatable(0f) } }
     values.forEachIndexed { i, v ->
         LaunchedEffect(i, v, max) { anims[i].animateTo(v / max, spring(dampingRatio = 0.8f, stiffness = 380f)) }
     }
@@ -85,13 +86,32 @@ fun WeekChart(
                 drawLine(t.foregroundSecondary.copy(alpha = 0.7f), Offset(0f, y), Offset(size.width, y), 1.5.dp.toPx(), pathEffect = dash)
             }
         }
-        Row(Modifier.fillMaxWidth()) {
-            labels.forEachIndexed { i, l ->
-                Text(
-                    l, style = Type.caption, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Clip,
-                    color = if (i == selected) t.foreground else t.foregroundSecondary,
-                    modifier = Modifier.weight(1f).height(24.dp).then(Modifier),
-                )
+        if (labels.all { it.isNotEmpty() }) {
+            Row(Modifier.fillMaxWidth()) {
+                labels.forEachIndexed { i, l ->
+                    Text(
+                        l, style = Type.caption, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Clip,
+                        color = if (i == selected) t.foreground else t.foregroundSecondary,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                    )
+                }
+            }
+        } else {
+            // Sparse labels (30 days, 13 weeks): each centred under its bar, kept inside the card.
+            Box(Modifier.fillMaxWidth().height(24.dp)) {
+                labels.forEachIndexed { i, l ->
+                    if (l.isEmpty()) return@forEachIndexed
+                    Text(
+                        l, style = Type.caption, maxLines = 1, softWrap = false,
+                        color = if (i == selected) t.foreground else t.foregroundSecondary,
+                        modifier = Modifier.layout { m, c ->
+                            val placeable = m.measure(c.copy(minWidth = 0))
+                            val slot = c.maxWidth.toFloat() / labels.size
+                            val x = ((i + 0.5f) * slot - placeable.width / 2f).toInt().coerceIn(0, (c.maxWidth - placeable.width).coerceAtLeast(0))
+                            layout(c.maxWidth, placeable.height) { placeable.place(x, 0) }
+                        },
+                    )
+                }
             }
         }
     }

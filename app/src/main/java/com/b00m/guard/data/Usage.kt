@@ -28,9 +28,9 @@ class Usage(private val context: Context) {
     private val _today = MutableStateFlow<Map<String, AppUsage>?>(null)
     val today: StateFlow<Map<String, AppUsage>?> = _today.asStateFlow()
 
-    private val _week = MutableStateFlow<List<DayUsage>?>(null)
-    /** The last 7 days, oldest first; today is last. Null until loaded or without access. */
-    val week: StateFlow<List<DayUsage>?> = _week.asStateFlow()
+    private val _history = MutableStateFlow<List<DayUsage>?>(null)
+    /** The last [HISTORY_DAYS] days, oldest first; today is last. Null until loaded or without access. */
+    val history: StateFlow<List<DayUsage>?> = _history.asStateFlow()
 
     /** Home screens count as "not using an app", like Digital Wellbeing. */
     private val launchers by lazy {
@@ -38,46 +38,65 @@ class Usage(private val context: Context) {
         pm.queryIntentActivities(home, 0).mapTo(HashSet()) { it.activityInfo.packageName } + "com.android.systemui"
     }
 
+    private val days = DayStore(java.io.File(context.filesDir, "usage_days.json"))
+
     /**
-     * One pass over 7 days of events, crediting each session to its day and hour (sessions crossing
-     * midnight or an hour are split). Device data per day comes from 14 summary queries. Runs on IO;
-     * about 100 ms for a heavy week, and only while the Usage tab is open.
+     * 90 days of screen time and data. Android keeps exact screen time for only ~10 days, so every
+     * finished day is saved once and never recomputed; after the first load only today is computed.
+     * One pass over the needed events credits each session to its day and hour (split at midnight and
+     * on the hour). Runs on IO and only while a screen that shows it is open.
      */
-    suspend fun refreshWeek(): List<DayUsage>? = lock.withLock {
-        if (!hasAccess()) return@withLock null.also { _week.value = null }
+    suspend fun refreshHistory(): List<DayUsage>? = lock.withLock {
+        if (!hasAccess()) return@withLock null.also { _history.value = null }
         withContext(Dispatchers.IO) {
+            val began = android.os.SystemClock.elapsedRealtime()
+            val n = HISTORY_DAYS
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
             val now = System.currentTimeMillis()
-            val starts = LongArray(7) { today.minusDays((6 - it).toLong()).atStartOfDay(zone).toInstant().toEpochMilli() }
-            val ends = LongArray(7) { if (it < 6) starts[it + 1] else now }
-            val hours = Array(7) { LongArray(24) }
-            val apps = Array(7) { HashMap<String, Long>() }
-            val unlocks = IntArray(7)
-            fun dayOf(t: Long): Int { for (d in 6 downTo 0) if (t >= starts[d]) return d; return -1 }
+            val starts = LongArray(n) { today.minusDays((n - 1 - it).toLong()).atStartOfDay(zone).toInstant().toEpochMilli() }
+            val ends = LongArray(n) { if (it < n - 1) starts[it + 1] else now }
+            val saved = days.load()
+            val need = BooleanArray(n) { it == n - 1 || saved[starts[it]] == null }
+            val first = need.indexOfFirst { it }
+            val hours = arrayOfNulls<LongArray>(n)
+            val apps = arrayOfNulls<HashMap<String, Long>>(n)
+            for (d in 0 until n) if (need[d]) { hours[d] = LongArray(24); apps[d] = HashMap() }
+            val unlocks = IntArray(n)
+            fun dayOf(t: Long): Int {
+                if (t < starts[0]) return -1
+                // Binary search: n is 90 and this runs per event.
+                var lo = 0; var hi = n - 1
+                while (lo < hi) { val mid = (lo + hi + 1) / 2; if (starts[mid] <= t) lo = mid else hi = mid - 1 }
+                return lo
+            }
             fun credit(pkg: String, from: Long, to: Long) {
-                var t = maxOf(from, starts[0])
+                var t = maxOf(from, starts[first])
                 while (t < to) {
                     val d = dayOf(t)
                     val hour = ((t - starts[d]) / HOUR).toInt().coerceIn(0, 23)
                     val stop = minOf(to, ends[d], starts[d] + (hour + 1) * HOUR)
                     if (stop <= t) break
-                    hours[d][hour] += stop - t
-                    apps[d][pkg] = (apps[d][pkg] ?: 0) + (stop - t)
+                    if (need[d]) {
+                        hours[d]!![hour] += stop - t
+                        apps[d]!!.merge(pkg, stop - t, Long::plus)
+                    }
                     t = stop
                 }
             }
+            var firstEvent = Long.MAX_VALUE
             val usm = context.getSystemService(UsageStatsManager::class.java)
-            val events = usm.queryEvents(starts[0], now)
+            val events = usm.queryEvents(starts[first], now)
             val e = UsageEvents.Event()
             val resumed = HashMap<String, Long>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(e)
+                if (firstEvent == Long.MAX_VALUE) firstEvent = e.timeStamp
                 when (e.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED -> if (e.packageName !in launchers) resumed.putIfAbsent(e.packageName, e.timeStamp)
                     UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
                         resumed.remove(e.packageName)?.let { credit(e.packageName, it, e.timeStamp) }
-                    KEYGUARD_HIDDEN -> dayOf(e.timeStamp).takeIf { it >= 0 }?.let { unlocks[it]++ }
+                    KEYGUARD_HIDDEN -> dayOf(e.timeStamp).takeIf { it >= 0 && need[it] }?.let { unlocks[it]++ }
                 }
             }
             for ((p, t) in resumed) credit(p, t, now)
@@ -85,11 +104,27 @@ class Usage(private val context: Context) {
             fun device(type: Int, d: Int) = runCatching {
                 nsm.querySummaryForDevice(type, null, starts[d], ends[d]).let { it.rxBytes + it.txBytes }
             }.getOrDefault(0L)
-            List(7) { d ->
-                DayUsage(starts[d], hours[d].sum(), device(ConnectivityManager.TYPE_WIFI, d), device(ConnectivityManager.TYPE_MOBILE, d),
-                    unlocks[d], hours[d].toList(), apps[d])
+            val fresh = ArrayList<DayUsage>()
+            val result = List(n) { d ->
+                if (!need[d]) return@List saved.getValue(starts[d])
+                val wifi = device(ConnectivityManager.TYPE_WIFI, d)
+                val mobile = device(ConnectivityManager.TYPE_MOBILE, d)
+                // Per-app data only for days with traffic; the top apps are enough for the list.
+                val perApp = if (wifi + mobile == 0L) emptyMap() else {
+                    val m = HashMap(bytes(ConnectivityManager.TYPE_WIFI, starts[d], ends[d]))
+                    bytes(ConnectivityManager.TYPE_MOBILE, starts[d], ends[d]).forEach { (k, v) -> m.merge(k, v, Long::plus) }
+                    m.entries.sortedByDescending { it.value }.take(TOP_APPS).associate { it.key to it.value }
+                }
+                DayUsage(
+                    starts[d], hours[d]!!.sum(), wifi, mobile, unlocks[d], hours[d]!!.toList(), apps[d]!!,
+                    appBytes = perApp,
+                    recorded = d == n - 1 || (firstEvent != Long.MAX_VALUE && dayOf(firstEvent) <= d),
+                ).also { if (d < n - 1) fresh += it }
             }
-        }.also { _week.value = it }
+            if (fresh.isNotEmpty()) days.save(fresh, keepFrom = starts[0])
+            android.util.Log.i("B00mUsage", "History: computed ${need.count { it }} of $n days in ${android.os.SystemClock.elapsedRealtime() - began} ms")
+            result
+        }.also { _history.value = it }
     }
 
     fun hasAccess(): Boolean {
@@ -159,6 +194,8 @@ class Usage(private val context: Context) {
 }
 
 private const val HOUR = 3_600_000L
+const val HISTORY_DAYS = 91 // 13 full weeks.
+private const val TOP_APPS = 40
 private const val KEYGUARD_HIDDEN = 18 // UsageEvents.Event.KEYGUARD_HIDDEN, API 28.
 
 /** One day of the week view. [hours] has 24 entries of foreground ms. */
@@ -170,6 +207,55 @@ data class DayUsage(
     val unlocks: Int,
     val hours: List<Long>,
     val apps: Map<String, Long>,
+    /** Data per app (Wi-Fi + mobile), top apps only. */
+    val appBytes: Map<String, Long> = emptyMap(),
+    /** False when Android had already dropped this day's screen time before Burrow saved it. */
+    val recorded: Boolean = true,
 ) {
     val totalBytes get() = wifiBytes + mobileBytes
+}
+
+/**
+ * Finished days, saved once. One small JSON file (~90 days x 40 apps); read once per process, written
+ * only when new days finish. Atomic replace so a crash never leaves half a file.
+ */
+private class DayStore(private val file: java.io.File) {
+    private var cache: HashMap<Long, DayUsage>? = null
+
+    fun load(): Map<Long, DayUsage> = cache ?: HashMap<Long, DayUsage>().also { m ->
+        runCatching {
+            val arr = org.json.JSONArray(file.readText())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                fun map(k: String) = o.optJSONObject(k)?.let { j -> j.keys().asSequence().associateWith { j.getLong(it) } }.orEmpty()
+                val h = o.optJSONArray("h")
+                val day = DayUsage(
+                    o.getLong("s"), o.getLong("f"), o.getLong("w"), o.getLong("m"), o.getInt("u"),
+                    List(24) { h?.optLong(it) ?: 0L }, map("a"), map("b"), o.optBoolean("r", true),
+                )
+                m[day.start] = day
+            }
+        }
+        cache = m
+    }
+
+    fun save(fresh: List<DayUsage>, keepFrom: Long) {
+        val m = HashMap(load())
+        fresh.forEach { m[it.start] = it }
+        m.keys.removeAll { it < keepFrom - 2 * 86_400_000L }
+        cache = m
+        val arr = org.json.JSONArray()
+        m.values.sortedBy { it.start }.forEach { d ->
+            arr.put(org.json.JSONObject().apply {
+                put("s", d.start); put("f", d.foregroundMs); put("w", d.wifiBytes); put("m", d.mobileBytes); put("u", d.unlocks)
+                put("r", d.recorded); put("h", org.json.JSONArray(d.hours)); put("a", org.json.JSONObject(d.apps as Map<*, *>))
+                put("b", org.json.JSONObject(d.appBytes as Map<*, *>))
+            })
+        }
+        runCatching {
+            val tmp = java.io.File(file.path + ".tmp")
+            tmp.writeText(arr.toString())
+            tmp.renameTo(file)
+        }
+    }
 }

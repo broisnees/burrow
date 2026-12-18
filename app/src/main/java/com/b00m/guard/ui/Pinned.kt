@@ -58,10 +58,11 @@ fun PinnedRow(repo: AppRepository, apps: List<AppEntry>, rules: Rules, onOpen: (
     val b00m = LocalContext.current.applicationContext as B00mApp
     val pinned by b00m.prefs.pinned.collectAsStateWithLifecycle()
     val usage by b00m.usage.today.collectAsStateWithLifecycle()
-    val week by b00m.usage.week.collectAsStateWithLifecycle()
+    val history by b00m.usage.history.collectAsStateWithLifecycle()
+    val week = remember(history) { history?.takeLast(7) }
     LaunchedEffect(Unit) {
         if (usage == null) b00m.usage.refresh()
-        if (week == null) b00m.usage.refreshWeek()
+        if (history == null) b00m.usage.refreshHistory()
     }
 
     val byPkg = remember(apps) { apps.associateBy { it.pkg } }
