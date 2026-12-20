@@ -38,6 +38,20 @@ enum class Radio(val label: String, val off: String, val on: String, val setting
     Location("Location", "cmd location set-location-enabled false", "cmd location set-location-enabled true", "secure location_mode"),
 }
 
+/**
+ * Something Sleep mode does to the phone at bedtime besides radios. [check] reads whether it's already
+ * in that state (then it's left alone and not undone), [undo] reverses it at wake. Lock has neither:
+ * it runs once and the user unlocks as usual.
+ */
+enum class Bedtime(val label: String, val apply: String, val undo: String?, val check: String?) {
+    Dnd("Do Not Disturb", "cmd notification set_dnd priority", "cmd notification set_dnd off", "global zen_mode"),
+    Grayscale("Grayscale", "settings put secure accessibility_display_daltonizer 0; settings put secure accessibility_display_daltonizer_enabled 1",
+        "settings put secure accessibility_display_daltonizer_enabled 0", "secure accessibility_display_daltonizer_enabled"),
+    Saver("Battery saver", "cmd power set-mode 1", "cmd power set-mode 0", "global low_power"),
+    /** KEYCODE_SLEEP: screen off and locked, same as the power button. */
+    Lock("Lock screen", "input keyevent 223", null, null),
+}
+
 @Immutable
 data class SleepConfig(
     val enabled: Boolean = false,
@@ -45,6 +59,7 @@ data class SleepConfig(
     val radios: Set<Radio> = setOf(Radio.Wifi, Radio.Data, Radio.Bluetooth),
     /** Unlocking the phone inside the window brings the radios back until the window ends. */
     val wakeOnUnlock: Boolean = true,
+    val bedtime: Set<Bedtime> = emptySet(),
 )
 
 /**
@@ -69,6 +84,7 @@ class SleepMode(private val app: B00mApp) {
         sp.edit()
             .putBoolean(KEY_ENABLED, c.enabled).putString(KEY_SCHEDULE, c.schedule.encode())
             .putStringSet(KEY_RADIOS, c.radios.map { it.name }.toSet()).putBoolean(KEY_UNLOCK, c.wakeOnUnlock)
+            .putStringSet(KEY_BEDTIME, c.bedtime.map { it.name }.toSet())
             .remove(KEY_SNOOZE) // A changed window starts clean.
             .apply()
         reevaluate()
@@ -111,30 +127,42 @@ class SleepMode(private val app: B00mApp) {
     }
 
     private suspend fun sleep(c: SleepConfig) {
-        if (c.radios.isEmpty() || !awaitAccess()) {
-            Log.w(TAG, "Sleep skipped: ${if (c.radios.isEmpty()) "no radios chosen" else "no root or Shizuku"}")
-            return
-        }
+        if (c.radios.isEmpty() && c.bedtime.isEmpty()) { Log.w(TAG, "Sleep skipped: nothing chosen"); return }
+        if (!awaitAccess()) { Log.w(TAG, "Sleep skipped: no root or Shizuku"); return }
         val order = c.radios.sortedBy { it.ordinal }
-        val states = app.shell.run(order.joinToString("; ") { "settings get ${it.setting}" }).out.lines()
-        val on = order.filterIndexed { i, _ -> states.getOrNull(i)?.trim().let { it != null && it != "0" && it != "null" } }.toSet()
+        val on = if (order.isEmpty()) emptySet() else {
+            val states = app.shell.run(order.joinToString("; ") { "settings get ${it.setting}" }).out.lines()
+            order.filterIndexed { i, _ -> states.getOrNull(i)?.trim().let { it != null && it != "0" && it != "null" } }.toSet()
+        }
         if (on.isNotEmpty()) {
             val r = app.shell.run(on.joinToString("\n") { it.off })
             if (!r.ok) Log.w(TAG, "Some radios stayed on: ${r.out.take(200)}")
         }
+        // Bedtime extras: skip what's already in that state, so waking doesn't undo the user's own choice.
+        val checked = c.bedtime.filter { it.check != null }.sortedBy { it.ordinal }
+        val already = if (checked.isEmpty()) emptyList() else app.shell.run(checked.joinToString("; ") { "settings get ${it.check}" }).out.lines()
+        val owed = checked.filterIndexed { i, _ -> already.getOrNull(i)?.trim().let { it == null || it == "0" || it == "null" } }.toSet()
+        // Lock goes last, after everything else has changed.
+        val run = (owed + c.bedtime.filter { it.check == null }).sortedBy { it.ordinal }
+        if (run.isNotEmpty()) {
+            val r = app.shell.run(run.joinToString("\n") { it.apply })
+            if (!r.ok) Log.w(TAG, "Some bedtime steps failed: ${r.out.take(200)}")
+        }
         _asleep.value = on
-        sp.edit().putBoolean(KEY_ACTIVE, true).putStringSet(KEY_OFF, on.map { it.name }.toSet()).apply()
+        sp.edit().putBoolean(KEY_ACTIVE, true).putStringSet(KEY_OFF, on.map { it.name }.toSet())
+            .putStringSet(KEY_OWED, owed.map { it.name }.toSet()).apply()
         Log.i(TAG, "Sleeping, turned off: ${on.joinToString { it.label }.ifEmpty { "nothing (all already off)" }}")
         SleepService.start(app)
     }
 
     private suspend fun wake(off: Set<Radio>) {
-        if (off.isNotEmpty()) {
+        val owed = bedtime(KEY_OWED).mapNotNull { it.undo }
+        if (off.isNotEmpty() || owed.isNotEmpty()) {
             if (!awaitAccess()) { Log.w(TAG, "Wake delayed: no root or Shizuku"); return }
-            app.shell.run(off.sortedBy { it.ordinal }.joinToString("\n") { it.on })
+            app.shell.run((off.sortedBy { it.ordinal }.map { it.on } + owed).joinToString("\n"))
         }
         _asleep.value = null
-        sp.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_OFF).apply()
+        sp.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_OFF).remove(KEY_OWED).apply()
         Log.i(TAG, "Awake, turned back on: ${off.joinToString { it.label }}")
         SleepService.stop(app)
     }
@@ -160,11 +188,15 @@ class SleepMode(private val app: B00mApp) {
     private fun radios(key: String) = sp.getStringSet(key, emptySet()).orEmpty()
         .mapNotNull { runCatching { Radio.valueOf(it) }.getOrNull() }.toSet()
 
+    private fun bedtime(key: String) = sp.getStringSet(key, emptySet()).orEmpty()
+        .mapNotNull { runCatching { Bedtime.valueOf(it) }.getOrNull() }.toSet()
+
     private fun read() = SleepConfig(
         enabled = sp.getBoolean(KEY_ENABLED, false),
         schedule = sp.getString(KEY_SCHEDULE, null)?.let(Schedule::decode) ?: SleepConfig().schedule,
         radios = if (sp.contains(KEY_RADIOS)) radios(KEY_RADIOS) else SleepConfig().radios,
         wakeOnUnlock = sp.getBoolean(KEY_UNLOCK, true),
+        bedtime = bedtime(KEY_BEDTIME),
     )
 
     companion object {
@@ -176,6 +208,8 @@ class SleepMode(private val app: B00mApp) {
         private const val KEY_ACTIVE = "active"
         private const val KEY_OFF = "turned_off"
         private const val KEY_SNOOZE = "snooze_until"
+        private const val KEY_BEDTIME = "bedtime"
+        private const val KEY_OWED = "bedtime_owed"
     }
 }
 
