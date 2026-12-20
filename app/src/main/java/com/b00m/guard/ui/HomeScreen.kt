@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.SignalCellularOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -166,6 +168,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
         ) {
             if (!searching) {
+                item(key = "health", contentType = "health") { HealthCard(onOpenSettings) }
                 item(key = "controls", contentType = "controls") {
                     Column(Modifier.padding(horizontal = 12.dp)) {
                         Section {
@@ -237,6 +240,25 @@ private fun androidx.compose.foundation.lazy.LazyListScope.appItems(
         dataBlocked = app.pkg in rules.dataBlocked,
         onOpen = onOpen, onWifi = onWifi, onData = onData, onLongPress = { onLongPress(app) },
     )
+}
+
+/** What's stopping protection right now, each with its fix. Nothing shows when all is well. */
+@Composable
+private fun HealthCard(onOpenSettings: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val b00m = context.applicationContext as com.b00m.guard.B00mApp
+    val issues by b00m.health.issues.collectAsStateWithLifecycle()
+    // Settings changed outside the app (battery exemption, alarms) show up when Home comes back.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { b00m.health.recheck(); onPauseOrDispose {} }
+    if (issues.isEmpty()) return
+    val t = LocalTokens.current
+    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        issues.forEach { issue ->
+            Notice(issue.title, issue.body, if (issue.urgent) Icons.Rounded.Warning else Icons.Rounded.Info,
+                if (issue.urgent) t.warning else t.selected, if (issue.urgent) t.warningForeground else t.foreground,
+                action = issue.action, onAction = { b00m.health.fix(context, issue, onOpenSettings) })
+        }
+    }
 }
 
 @Composable

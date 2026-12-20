@@ -46,6 +46,8 @@ object DeepReset {
             app.sleep.update(sleep.copy(enabled = false))
             done += "Sleep mode off, radios restored"
         }
+        // 7. DNS bypass block off (its kernel chain goes with it).
+        if (app.dnsGuard.on.value) { app.dnsGuard.set(false); done += "DNS bypass block off" }
         Log.i("B00mReset", done.joinToString(" · "))
         return done
     }
