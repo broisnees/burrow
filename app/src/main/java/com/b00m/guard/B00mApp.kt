@@ -23,6 +23,8 @@ class B00mApp : Application() {
     val sleep by lazy { com.b00m.guard.data.SleepMode(this) }
     val focusLock by lazy { com.b00m.guard.data.FocusLock(this) }
     val dataPreference by lazy { com.b00m.guard.data.DataPreference(this) }
+    val dnsGuard by lazy { com.b00m.guard.data.DnsGuard(this) }
+    val health by lazy { com.b00m.guard.data.Health(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -31,6 +33,7 @@ class B00mApp : Application() {
         sleep.reevaluate()
         focusLock.start()
         dataPreference.start()
+        health.start()
     }
 
     /** Android forgets sensor blocks when the phone restarts: put them back once access is there. */
