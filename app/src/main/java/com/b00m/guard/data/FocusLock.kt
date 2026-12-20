@@ -43,7 +43,7 @@ class FocusLock(private val app: B00mApp) {
         if (started) return
         started = true
         app.scope.launch {
-            combine(app.prefs.rules, _style, app.shell.root) { r, s, _ ->
+            combine(app.prefs.rules, _style, app.shell.root, app.shell.state) { r, s, _, _ ->
                 val focusing = r.focusApps.isNotEmpty() && r.focusApps.all { it in r.pauses }
                 // "Never block" apps are left alone by Focus too.
                 if (focusing && s != FocusStyle.Internet) (r.focusApps - r.lockdownAllow) to s else emptySet<String>() to s
@@ -63,35 +63,72 @@ class FocusLock(private val app: B00mApp) {
     suspend fun releaseAll() = reconcile(emptySet(), _style.value)
 
     private suspend fun reconcile(want: Set<String>, style: FocusStyle) = lock.withLock {
-        val applied = sp.getStringSet(KEY_APPLIED, emptySet()).orEmpty()
-        // Older builds saved the style name: "Pause" meant suspend, "Hide" meant pm hide.
+        val applied = readApplied()
+        if (applied.isEmpty() && want.isEmpty()) return@withLock
+        app.shell.autoConnectRoot()
+        val base = methodFor(style)
+        // Hiding or disabling an app makes Android delete its widgets for good, and unhiding can't bring them
+        // back. Apps with a widget placed anywhere get paused instead: the widget greys out and returns intact.
+        // If the widget list can't be read, pause everything rather than risk it.
+        val widgets = if (base == Method.Suspend || want.isEmpty()) emptySet() else placedWidgetPackages()
+        fun target(pkg: String) = if (widgets == null || pkg in widgets) Method.Suspend else base
+
+        val undo = applied.filter { (pkg, m) -> pkg !in want || m != target(pkg) }
+        for ((m, pkgs) in undo.entries.groupBy({ it.value }, { it.key })) {
+            if (!app.shell.run(command(pkgs.toSet(), m, on = false), rootOnly = m == Method.Hide).ok) {
+                Log.w(TAG, "Restore failed, will retry on next start: $pkgs")
+                return@withLock
+            }
+        }
+        if (undo.isNotEmpty()) Log.i(TAG, "Focus: restored ${undo.size} apps")
+        val kept = applied - undo.keys
+        writeApplied(kept)
+
+        val add = (want - kept.keys).groupBy(::target)
+        var now = kept
+        for ((m, pkgs) in add) {
+            val r = app.shell.run(command(pkgs.toSet(), m, on = true))
+            if (r.ok) {
+                now = now + pkgs.associateWith { m }
+                Log.i(TAG, "Focus: ${m.name.lowercase()} ${pkgs.size} apps")
+            } else Log.w(TAG, "Focus lock failed: ${r.out.take(200)}")
+        }
+        writeApplied(now)
+    }
+
+    /** Packages with a widget placed on any host (home screen, lock screen). Null if the list can't be read. */
+    private suspend fun placedWidgetPackages(): Set<String>? {
+        val r = app.shell.run("dumpsys appwidget")
+        if (!r.ok) return null
+        val lines = r.out.lines()
+        val from = lines.indexOfFirst { it.trim() == "Widgets:" }
+        if (from < 0) return null // Unknown format: treat as unreadable.
+        val to = lines.drop(from + 1).indexOfFirst { it.trim() == "Hosts:" }.let { if (it < 0) lines.size else from + 1 + it }
+        val provider = Regex("""provider=.*?ComponentInfo\{([^/}]+)/""")
+        return lines.subList(from + 1, to).mapNotNullTo(HashSet()) { provider.find(it)?.groupValues?.get(1) }
+    }
+
+    /** Which apps Focus changed and how. Older builds saved one method for the whole set. */
+    private fun readApplied(): Map<String, Method> {
+        sp.getStringSet(KEY_APPLIED_V2, null)?.let { set ->
+            return set.mapNotNull { e ->
+                val (m, pkg) = e.split('|', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+                runCatching { pkg to Method.valueOf(m) }.getOrNull()
+            }.toMap()
+        }
+        val old = sp.getStringSet(KEY_APPLIED, emptySet()).orEmpty()
+        // "Pause" meant suspend, "Hide" meant pm hide.
         val how = when (val v = sp.getString(KEY_APPLIED_HOW, null)) {
             "Hide" -> Method.Hide
             null, "Pause" -> Method.Suspend
             else -> runCatching { Method.valueOf(v) }.getOrDefault(Method.Suspend)
         }
-        if (applied.isEmpty() && want.isEmpty()) return@withLock
-        app.shell.autoConnectRoot()
-        val method = methodFor(style)
-        if (want.isEmpty() || how != method) {
-            if (applied.isNotEmpty()) {
-                if (!app.shell.run(command(applied, how, on = false), rootOnly = how == Method.Hide).ok) {
-                    Log.w(TAG, "Restore failed, will retry on next start: $applied")
-                    return@withLock
-                }
-                Log.i(TAG, "Focus over: restored ${applied.size} apps")
-            }
-            sp.edit().remove(KEY_APPLIED).remove(KEY_APPLIED_HOW).apply()
-            if (want.isEmpty()) return@withLock
-        }
-        val kept = if (how == method) applied else emptySet()
-        val add = want - kept
-        if (add.isEmpty()) return@withLock
-        val r = app.shell.run(command(add, method, on = true))
-        if (r.ok) {
-            sp.edit().putStringSet(KEY_APPLIED, kept + add).putString(KEY_APPLIED_HOW, method.name).apply()
-            Log.i(TAG, "Focus: ${method.name.lowercase()} ${add.size} apps")
-        } else Log.w(TAG, "Focus lock failed: ${r.out.take(200)}")
+        return old.associateWith { how }
+    }
+
+    private fun writeApplied(m: Map<String, Method>) {
+        sp.edit().remove(KEY_APPLIED).remove(KEY_APPLIED_HOW)
+            .putStringSet(KEY_APPLIED_V2, m.map { (pkg, how) -> "${how.name}|$pkg" }.toSet()).apply()
     }
 
     private fun command(pkgs: Set<String>, method: Method, on: Boolean): String {
@@ -113,5 +150,6 @@ class FocusLock(private val app: B00mApp) {
         const val KEY_STYLE = "style"
         const val KEY_APPLIED = "applied"
         const val KEY_APPLIED_HOW = "applied_how"
+        const val KEY_APPLIED_V2 = "applied_by_app"
     }
 }
