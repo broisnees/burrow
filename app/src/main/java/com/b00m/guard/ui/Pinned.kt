@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
@@ -200,7 +201,7 @@ fun AppActionsSheet(
     val isPinned = app.pkg in pinned
     val paused = rules.pauses[app.pkg]
     Sheet(onDismiss, app.label, app.pkg) { close ->
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val wifiOff = app.pkg in rules.wifiBlocked
             val dataOff = app.pkg in rules.dataBlocked
             QuickButton(Icons.Rounded.PushPin, if (isPinned) "Pinned" else "Pin",
@@ -214,6 +215,12 @@ fun AppActionsSheet(
             QuickButton(Icons.Rounded.SignalCellularAlt, if (dataOff) "Data off" else "Data",
                 if (dataOff) t.danger else t.groupedCard, if (dataOff) t.dangerForeground else t.foreground, Modifier.weight(1f)) {
                 onData(app.pkg, !dataOff)
+            }
+            // Distracting: in Focus's list, so starting Focus cuts it too.
+            val distracting = app.pkg in rules.focusApps
+            QuickButton(Icons.Rounded.SelfImprovement, if (distracting) "In Focus" else "Focus",
+                if (distracting) t.update else t.groupedCard, if (distracting) t.updateForeground else t.foreground, Modifier.weight(1f)) {
+                b00m.prefs.setFocusApp(app.pkg, !distracting)
             }
         }
         SheetGroup {
@@ -243,6 +250,7 @@ private fun QuickButton(icon: androidx.compose.ui.graphics.vector.ImageVector, l
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
-        Text(label, style = Type.smMedium, color = fg, maxLines = 1)
+        Text(label, style = Type.smMedium, color = fg, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp))
     }
 }

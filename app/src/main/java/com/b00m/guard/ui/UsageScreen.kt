@@ -14,6 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,14 +112,10 @@ fun UsageScreen(
             .filter { (_, u) -> u.foregroundMs > 30_000 || u.totalBytes > 1_000_000 }
             .sortedByDescending { (_, u) -> if (metric == Metric.Data) u.totalBytes else u.foregroundMs }
     }
-    val focusing = rules.focusApps.isNotEmpty() && rules.focusApps.all { it in rules.pauses }
-    val focusEnd = rules.focusApps.mapNotNull { rules.pauses[it] }.maxOrNull()
-
-    var choosing by remember { mutableStateOf(false) }
-    if (choosing) FocusAppsSheet(apps.orEmpty(), usage, rules.focusApps) { choosing = false }
 
     Page(header = {
         HeaderBar("Usage") {
+            RangeMenu(range) { range = it }
             IconBtn(Icons.Rounded.Refresh, "Refresh", { tick++ })
         }
     }) {
@@ -142,10 +142,6 @@ fun UsageScreen(
             item(key = "metric") {
                 Segmented(listOf(Metric.Time to "Screen time", Metric.Data to "Data"), metric, { metric = it },
                     Modifier.padding(horizontal = 12.dp), icons = listOf(Icons.Rounded.HourglassBottom, Icons.Rounded.DataUsage))
-            }
-            item(key = "range") {
-                Segmented(listOf(Range.Week to Range.Week.label, Range.Month to Range.Month.label, Range.Quarter to Range.Quarter.label),
-                    range, { range = it }, Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
             }
             item(key = "chart") {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
@@ -176,16 +172,6 @@ fun UsageScreen(
                             HourChart(hours, "Screen time per hour")
                         }
                     }
-                }
-            }
-            item(key = "focus") {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
-                    FocusCard(
-                        rules = rules, focusing = focusing, focusEnd = focusEnd, firewallOn = firewallOn,
-                        onChoose = { choosing = true },
-                        onStart = { m -> if (!firewallOn) onFirewallOn(); b00m.prefs.focus(m) },
-                        onEnd = { b00m.prefs.focus(null) },
-                    )
                 }
             }
             item(key = "h-apps") {
@@ -228,81 +214,130 @@ fun UsageScreen(
     }
 }
 
-/** Focus: pick distracting apps, then cut their internet for a while. Shows a live countdown while on. */
+/** Focus on Home: the chosen apps, what Focus does to them, and one tap to start. */
+@Composable
+fun FocusPanel(apps: List<AppEntry>?, rules: Rules, firewallOn: Boolean, onFirewallOn: () -> Unit) {
+    val b00m = LocalContext.current.applicationContext as B00mApp
+    val focusing = rules.focusApps.isNotEmpty() && rules.focusApps.all { it in rules.pauses }
+    val focusEnd = if (focusing) rules.focusApps.mapNotNull { rules.pauses[it] }.maxOrNull() else null
+    var setup by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var styling by remember { mutableStateOf(false) }
+    FocusCard(
+        apps, rules, focusing, focusEnd,
+        onSetup = { if (rules.focusApps.isEmpty()) choosing = true else setup = true },
+        onStart = { m -> if (!firewallOn) onFirewallOn(); b00m.prefs.focus(m) },
+        onEnd = { b00m.prefs.focus(null) },
+    )
+    if (setup) FocusSetupSheet(rules.focusApps.size, { setup = false }, onApps = { choosing = true }, onStyle = { styling = true })
+    if (choosing) {
+        val usage by b00m.usage.today.collectAsStateWithLifecycle()
+        FocusAppsSheet(apps.orEmpty(), usage, rules.focusApps) { choosing = false }
+    }
+    if (styling) FocusStyleSheet { styling = false }
+}
+
+private val com.b00m.guard.data.FocusStyle.label get() = when (this) {
+    com.b00m.guard.data.FocusStyle.Internet -> "Cut internet"
+    com.b00m.guard.data.FocusStyle.Pause -> "Pause apps"
+    com.b00m.guard.data.FocusStyle.Hide -> "Hide apps"
+}
+
 @Composable
 private fun FocusCard(
-    rules: Rules, focusing: Boolean, focusEnd: Long?, firewallOn: Boolean,
-    onChoose: () -> Unit, onStart: (Int) -> Unit, onEnd: () -> Unit,
+    apps: List<AppEntry>?, rules: Rules, focusing: Boolean, focusEnd: Long?,
+    onSetup: () -> Unit, onStart: (Int) -> Unit, onEnd: () -> Unit,
 ) {
     val t = LocalTokens.current
     val context = LocalContext.current
     val b00m = context.applicationContext as B00mApp
+    val style by b00m.focusLock.style.collectAsStateWithLifecycle()
     val count = rules.focusApps.size
-    val now by produceState(System.currentTimeMillis(), focusing, focusEnd) {
-        while (focusing) { value = System.currentTimeMillis(); delay(1_000) }
+    val names = remember(apps, rules.focusApps) {
+        val byPkg = apps.orEmpty().associateBy { it.pkg }
+        rules.focusApps.mapNotNull { byPkg[it]?.label }.sorted()
     }
-    Column(
-        Modifier.fillMaxWidth().background(if (focusing) t.update else t.groupedCard, RoundedCornerShape(Shape.group)).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            IconTile(Icons.Rounded.SelfImprovement, if (focusing) t.onPrimary else t.primary, if (focusing) t.primary else t.update, 44.dp)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Shape.group)).background(if (focusing) t.update else t.groupedCard)
+        .clickable(enabled = !focusing, onClick = onSetup)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IconTile(Icons.Rounded.SelfImprovement, if (focusing) t.onPrimary else t.primary, if (focusing) t.primary else t.update, 40.dp)
             Column(Modifier.weight(1f)) {
                 Text(if (focusing) "Focusing" else "Focus", style = Type.bodyMedium, color = t.foreground)
                 Text(
                     when {
-                        focusing && focusEnd != null -> "until " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(focusEnd))
+                        focusing && focusEnd != null -> "Ends " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(focusEnd))
                         count == 0 -> "Pick the apps that distract you"
-                        else -> "Cuts the internet of $count ${if (count == 1) "app" else "apps"}"
+                        else -> style.label + " · " + names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else ""
                     },
-                    style = Type.sm, color = t.foregroundSecondary,
+                    style = Type.sm, color = t.foregroundSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (focusing && focusEnd != null) {
-                val left = (focusEnd - now).coerceAtLeast(0) / 1000
-                Text(
-                    if (left >= 3600) "%d:%02d:%02d".format(left / 3600, left / 60 % 60, left % 60) else "%d:%02d".format(left / 60, left % 60),
-                    style = Type.heading, color = t.updateForeground,
-                )
+            if (focusing && focusEnd != null) Countdown(focusEnd)
+            else {
+                AppStack(rules.focusApps, if (focusing) t.update else t.groupedCard)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = t.iconMuted, modifier = Modifier.size(20.dp))
             }
         }
-        // Who gets cut: up to six icons, tap to edit.
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(enabled = !focusing, onClick = onChoose)
-                .background(if (focusing) Color.Transparent else t.selected.copy(alpha = 0.5f)).padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (count == 0) {
-                Icon(Icons.Rounded.Add, null, tint = t.primary, modifier = Modifier.size(20.dp))
-                Text("Choose apps", style = Type.smMedium, color = t.primary, modifier = Modifier.weight(1f))
-            } else {
-                rules.focusApps.take(6).forEach { AppIcon(b00m.apps, it, 28.dp) }
-                if (count > 6) Text("+${count - 6}", style = Type.smMedium, color = t.foregroundSecondary)
-                Spacer(Modifier.weight(1f))
-                if (!focusing) Text("Edit", style = Type.smMedium, color = t.primary)
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (focusing) {
+                Pill("End focus", t.groupedCard, t.foreground, Modifier.weight(1f), onEnd)
+            } else listOf(25 to "25 min", 60 to "1 hour", 120 to "2 hours").forEach { (m, label) ->
+                val ready = count > 0
+                Pill(label, if (ready) t.primary.copy(alpha = 0.12f) else t.selected, if (ready) t.primary else t.foregroundSecondary,
+                    Modifier.weight(1f)) { if (ready) onStart(m) else onSetup() }
             }
         }
-        FocusStyleRow(focusing)
-        if (focusing) {
-            SheetButton("End focus", onEnd, ButtonKind.Neutral)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(25 to "25 min", 60 to "1 hour", 120 to "2 hours").forEach { (m, label) ->
-                    Box(
-                        Modifier.weight(1f).heightIn(min = 48.dp)
-                            .background(if (count > 0) t.primary else t.selected, CircleShape)
-                            .clickable(role = Role.Button) { if (count > 0) onStart(m) else onChoose() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(label, style = Type.smMedium, color = if (count > 0) t.onPrimary else t.foregroundSecondary, maxLines = 1)
-                    }
-                }
-            }
-            if (count > 0 && !firewallOn) {
-                Text("Starting Focus turns on the firewall.", style = Type.footnote, color = t.foregroundSecondary)
-            }
+    }
+}
+
+@Composable
+private fun Pill(label: String, bg: Color, fg: Color, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.height(40.dp).clip(CircleShape).background(bg).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, style = Type.smMedium, color = fg, maxLines = 1) }
+}
+
+/** Its own scope, so the once-a-second tick redraws only these digits. */
+@Composable
+private fun Countdown(end: Long) {
+    val t = LocalTokens.current
+    val now by produceState(System.currentTimeMillis(), end) {
+        while (true) { value = System.currentTimeMillis(); delay(1_000 - value % 1_000) }
+    }
+    val left = (end - now).coerceAtLeast(0) / 1000
+    Text(
+        if (left >= 3600) "%d:%02d:%02d".format(left / 3600, left / 60 % 60, left % 60) else "%d:%02d".format(left / 60, left % 60),
+        style = Type.heading.copy(fontFeatureSettings = "tnum"), color = t.updateForeground,
+    )
+}
+
+/** Up to three app icons, overlapping, ringed in the card colour so they read as a stack. */
+@Composable
+private fun AppStack(pkgs: Set<String>, ring: Color) {
+    val b00m = LocalContext.current.applicationContext as B00mApp
+    val shown = remember(pkgs) { pkgs.sorted().take(3) }
+    Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+        shown.forEach { Box(Modifier.size(28.dp).background(ring, CircleShape).padding(2.dp)) { AppIcon(b00m.apps, it, 24.dp) } }
+    }
+}
+
+@Composable
+private fun FocusSetupSheet(count: Int, onDismiss: () -> Unit, onApps: () -> Unit, onStyle: () -> Unit) {
+    val b00m = LocalContext.current.applicationContext as B00mApp
+    val style by b00m.focusLock.style.collectAsStateWithLifecycle()
+    Sheet(onDismiss, "Focus") { close ->
+        SheetGroup {
+            SheetRow("Apps", { close { onApps() } }, "$count ${if (count == 1) "app" else "apps"}", Icons.Rounded.Apps)
+            RowSeparator(66.dp)
+            SheetRow("While focusing", { close { onStyle() } }, style.label, Icons.Rounded.SelfImprovement)
         }
+        SheetButton("Done", { close() }, ButtonKind.Neutral)
     }
 }
 
@@ -355,6 +390,34 @@ private fun hourLabel(h: Int) = when {
 
 /** Range switch for the history card: days for 7 and 30, weeks for 3 months. */
 enum class Range(val label: String) { Week("7 days"), Month("30 days"), Quarter("3 months") }
+
+/** Header pill that shows the range and opens a menu of the three. */
+@Composable
+private fun RangeMenu(range: Range, onRange: (Range) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val t = LocalTokens.current
+    Box {
+        Row(
+            Modifier.height(36.dp).clip(RoundedCornerShape(50)).background(t.selected)
+                .clickable(role = androidx.compose.ui.semantics.Role.DropdownList, onClickLabel = "Change range") { open = true }
+                .padding(start = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(range.label, style = Type.smMedium, color = t.foreground)
+            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = t.iconMuted, modifier = Modifier.size(20.dp))
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = t.groupedCard) {
+            Range.entries.forEach { r ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(r.label, style = Type.body, color = t.foreground) },
+                    trailingIcon = { if (r == range) Icon(Icons.Rounded.Check, null, tint = t.primary) },
+                    onClick = { onRange(r); open = false },
+                )
+            }
+        }
+    }
+}
 
 /** One bar: a day, or a week in the 3-month view. [hours] only for single days. */
 @androidx.compose.runtime.Immutable
@@ -466,40 +529,19 @@ private fun StatTile(label: String, value: String, icon: androidx.compose.ui.gra
 
 /** "While focusing": cut internet only, or also pause or hide the apps. Changes apply to a running Focus too. */
 @Composable
-private fun FocusStyleRow(focusing: Boolean) {
-    val t = LocalTokens.current
+private fun FocusStyleSheet(onDismiss: () -> Unit) {
     val b00m = LocalContext.current.applicationContext as B00mApp
     val style by b00m.focusLock.style.collectAsStateWithLifecycle()
-    val root by b00m.shell.root.collectAsStateWithLifecycle()
     val access = b00m.shell.ready
-    var open by remember { mutableStateOf(false) }
-    val label = when (style) {
-        com.b00m.guard.data.FocusStyle.Internet -> "Cut internet"
-        com.b00m.guard.data.FocusStyle.Pause -> "Cut internet and pause apps"
-        com.b00m.guard.data.FocusStyle.Hide -> "Cut internet and hide apps"
-    }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = true }
-            .background(t.selected.copy(alpha = if (focusing) 0.25f else 0.5f)).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(Icons.Rounded.SelfImprovement, null, tint = t.foregroundSecondary, modifier = Modifier.size(20.dp))
-        Column(Modifier.weight(1f)) {
-            Text("While focusing", style = Type.caption, color = t.foregroundSecondary)
-            Text(label, style = Type.smMedium, color = t.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Text("Change", style = Type.smMedium, color = t.primary)
-    }
-    if (open) ChoiceSheet(
+    ChoiceSheet(
         "While focusing",
         listOf(
             Choice(com.b00m.guard.data.FocusStyle.Internet, "Cut internet", "Apps open, but can't load anything.", Icons.Rounded.PublicOff),
             Choice(com.b00m.guard.data.FocusStyle.Pause, "Pause apps",
-                if (access) "Icons turn grey and the apps won't open until Focus ends. Notifications wait too." else "Needs root or Shizuku.",
+                if (access) "Icons grey out and won't open. Everything stays where it was." else "Needs root or Shizuku.",
                 Icons.Rounded.PauseCircle),
             Choice(com.b00m.guard.data.FocusStyle.Hide, "Hide apps",
-                if (access) "Gone from your home screen and app drawer until Focus ends. Some launchers put the icon back in the app drawer, not its old home screen spot."
+                if (access) "Gone from home screen and drawer. Your launcher may move their icons. Apps with widgets are paused instead."
                 else "Needs root or Shizuku.",
                 Icons.Rounded.VisibilityOff),
         ),
@@ -508,7 +550,7 @@ private fun FocusStyleRow(focusing: Boolean) {
             if (s != com.b00m.guard.data.FocusStyle.Internet && !access) return@ChoiceSheet
             b00m.focusLock.setStyle(s)
         },
-        { open = false },
+        onDismiss,
         subtitle = "Burrow always brings the apps back when Focus ends.",
     )
 }

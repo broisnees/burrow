@@ -114,6 +114,12 @@ fun ActivityScreen(
         }
     }) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
+            item(key = "focus") {
+                val apps by repo.apps.collectAsStateWithLifecycle()
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                    FocusPanel(apps, rules, firewallOn, onFirewallOn)
+                }
+            }
             item(key = "summary") {
                 Column(Modifier.padding(horizontal = 12.dp)) {
                     Section {
