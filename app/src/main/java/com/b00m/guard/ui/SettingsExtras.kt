@@ -112,6 +112,7 @@ fun WebsiteSection(ready: Boolean, root: Boolean) {
                     val r = b00m.system.setPrivateDns(h)
                     host = b00m.system.privateDnsHost()
                     if (!r.ok) { host = before; toast(context, "Android refused: ${r.out.take(100)}") }
+                    b00m.dnsGuard.reapply() // Its exemption follows the Private DNS provider.
                 }
             },
             { picking = false },
@@ -123,7 +124,7 @@ fun WebsiteSection(ready: Boolean, root: Boolean) {
     Section(
         title = "Website blocking",
         footer = "Uses Android's Private DNS, so it covers every app and works alongside the firewall. " +
-            "Chrome's Secure DNS setting can bypass it.",
+            if (root) "Stop bypass keeps Chrome and other apps from using their own DNS to get around it." else "Apps with their own secure DNS, like Chrome, can get around it without root.",
     ) {
         ActionRow("Filter websites", icon = Icons.Rounded.Dns, enabled = ready,
             description = when {
@@ -137,6 +138,10 @@ fun WebsiteSection(ready: Boolean, root: Boolean) {
         ActionRow("Blocked domains", icon = Icons.Rounded.Block, enabled = root,
             description = if (root) "Your own list of sites to block on every app" else "Needs root (Magisk systemless hosts)",
             onClick = { editing = true })
+        RowSeparator(66.dp)
+        val guard by b00m.dnsGuard.on.collectAsStateWithLifecycle()
+        ToggleRow("Stop bypass", guard, { b00m.dnsGuard.set(it) }, icon = Icons.Rounded.Shield, enabled = root,
+            description = if (root) "Block apps' own secure DNS, like Chrome's" else "Needs root")
     }
 }
 
@@ -211,19 +216,17 @@ private fun HostsSheet(onDismiss: () -> Unit) {
     }
 }
 
-/** Settings entry for the Sensors page. */
+/** Settings row that opens the Sensors page. */
 @Composable
-fun SensorsEntry(onOpen: () -> Unit) {
+fun SensorsRow(onOpen: () -> Unit) {
     val b00m = LocalContext.current.applicationContext as B00mApp
-    Section(title = "Privacy") {
-        ActionRow("Sensors", icon = Icons.Rounded.Sensors, onClick = onOpen,
-            description = "Camera and mic switches, per-app sensor blocks, ${b00m.system.sensors.size} sensors")
-    }
+    ActionRow("Sensors", icon = Icons.Rounded.Sensors, onClick = onOpen,
+        description = "Camera and mic switches, per-app sensor blocks, ${b00m.system.sensors.size} sensors")
 }
 
-/** Root extras: revoke one permission from every user app in one go. */
+/** Revoke one permission from every user app in one go. */
 @Composable
-fun RootExtrasSection(ready: Boolean) {
+fun RevokeEverywhereRow(ready: Boolean) {
     val context = LocalContext.current
     val b00m = context.applicationContext as B00mApp
     val scope = rememberCoroutineScope()
@@ -260,11 +263,9 @@ fun RootExtrasSection(ready: Boolean) {
         }
     }
 
-    Section(title = "Power tools") {
-        ActionRow("Revoke a permission from every app", icon = Icons.Rounded.PersonRemove, enabled = ready,
-            description = if (ready) "Location, camera, microphone and more, in one go" else "Needs root or Shizuku",
-            onClick = { picking = true })
-    }
+    ActionRow("Revoke from every app", icon = Icons.Rounded.PersonRemove, enabled = ready,
+        description = if (ready) "Take location, camera, mic and more from all apps at once" else "Needs root or Shizuku",
+        onClick = { picking = true })
 }
 
 /** Export and import every rule as a JSON file the user keeps. */
