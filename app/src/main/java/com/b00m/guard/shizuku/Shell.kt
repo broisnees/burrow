@@ -166,6 +166,12 @@ class Shell(private val context: Context) {
             process = p
             input = p.outputStream.bufferedWriter()
             output = p.inputStream.bufferedReader()
+            // Magisk toasts "granted Superuser rights" on every su launch, and Android restarts Burrow's
+            // process often. Turn the toast and log off for Burrow only; other root managers ignore this.
+            runCatching {
+                input!!.write("magisk --sqlite \"UPDATE policies SET notification=0, logging=0 WHERE uid=${android.os.Process.myUid()}\" >/dev/null 2>&1\n")
+                input!!.flush()
+            }
             return p
         }
 
