@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,13 +34,54 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.b00m.guard.B00mApp
+import com.b00m.guard.data.Bedtime
 import com.b00m.guard.data.Radio
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.FilterBAndW
+import androidx.compose.material.icons.rounded.Lock
 
 private val Radio.icon get() = when (this) {
     Radio.Wifi -> Icons.Rounded.Wifi
     Radio.Data -> Icons.Rounded.SignalCellularAlt
     Radio.Bluetooth -> Icons.Rounded.Bluetooth
     Radio.Location -> Icons.Rounded.LocationOn
+}
+
+private val Bedtime.icon get() = when (this) {
+    Bedtime.Dnd -> Icons.Rounded.DoNotDisturbOn
+    Bedtime.Grayscale -> Icons.Rounded.FilterBAndW
+    Bedtime.Saver -> Icons.Rounded.BatterySaver
+    Bedtime.Lock -> Icons.Rounded.Lock
+}
+
+/** Toggle chips that wrap: full labels, nothing truncated. Filled when on. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun <T> ChipGroup(items: List<T>, isOn: (T) -> Boolean, onToggle: (T, Boolean) -> Unit, look: (T) -> Pair<ImageVector, String>) {
+    val t = LocalTokens.current
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { item ->
+            val on = isOn(item)
+            val (icon, label) = look(item)
+            Row(
+                Modifier.height(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(if (on) t.primary else t.groupedCard)
+                    .toggleable(on, role = Role.Checkbox) { onToggle(item, on) }
+                    .padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(icon, null, tint = if (on) t.onPrimary else t.foregroundSecondary, modifier = Modifier.size(18.dp))
+                Text(label, style = Type.smMedium, color = if (on) t.onPrimary else t.foreground, maxLines = 1)
+            }
+        }
+    }
 }
 
 /** Settings row for Sleep mode: what it does tonight, opens the editor. */
@@ -58,7 +100,8 @@ fun SleepModeRow(hasAccess: Boolean) {
             asleep != null -> "Sleeping now · ${radios.ifEmpty { "nothing" }} off"
             !config.enabled -> "Turn Wi-Fi, data and Bluetooth off at night"
             !hasAccess -> "Needs root or Shizuku"
-            else -> "${config.schedule.label()} · $radios"
+            else -> "${config.schedule.label()} · " + (config.radios.sortedBy { it.ordinal }.map { it.label } +
+                config.bedtime.sortedBy { it.ordinal }.map { it.label }).joinToString(", ")
         },
     )
     if (open) SleepSheet(hasAccess) { open = false }
@@ -73,38 +116,26 @@ private fun SleepSheet(hasAccess: Boolean, onDismiss: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     fun edit(f: (com.b00m.guard.data.SleepConfig) -> com.b00m.guard.data.SleepConfig) = b00m.sleep.update(f(config))
 
-    Sheet(onDismiss, "Sleep mode", "Turns radios off overnight, then back on.") { close ->
+    Sheet(onDismiss, "Sleep mode", "Quiets the phone overnight, then brings it back.") { close ->
         SheetGroup {
             ToggleRow("Sleep mode", config.enabled, { on -> edit { it.copy(enabled = on) } }, icon = Icons.Rounded.Bedtime,
-                enabled = hasAccess, description = if (hasAccess) "Every night, on its own" else "Needs root or Shizuku")
+                enabled = hasAccess, description = if (hasAccess) null else "Needs root or Shizuku")
             RowSeparator(66.dp)
             SheetRow("Hours", { picking = true }, config.schedule.label(), Icons.Rounded.Schedule)
         }
         Text("Turn off", style = Type.footnote, color = t.foregroundSecondary, modifier = Modifier.padding(start = 8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Radio.entries.forEach { r ->
-                val on = r in config.radios
-                Column(
-                    Modifier.weight(1f).height(84.dp).clip(RoundedCornerShape(18.dp))
-                        .background(if (on) t.primary else t.groupedCard)
-                        .toggleable(on, role = Role.Checkbox) { edit { c -> c.copy(radios = if (on) c.radios - r else c.radios + r) } },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                ) {
-                    Icon(r.icon, null, tint = if (on) t.onPrimary else t.foreground, modifier = Modifier.size(24.dp))
-                    Text(if (r == Radio.Data) "Data" else r.label, style = Type.footnote, color = if (on) t.onPrimary else t.foreground,
-                        maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 4.dp))
-                }
-            }
+        ChipGroup(Radio.entries, { it in config.radios }, { r, on -> edit { c -> c.copy(radios = if (on) c.radios - r else c.radios + r) } }) { r ->
+            r.icon to r.label
         }
-        if (Radio.Data in config.radios) {
-            Text("Calls and texts still work with data off.", style = Type.sm, color = t.foregroundSecondary,
-                modifier = Modifier.padding(horizontal = 8.dp))
+        Spacer(Modifier.height(4.dp))
+        Text("Also", style = Type.footnote, color = t.foregroundSecondary, modifier = Modifier.padding(start = 8.dp))
+        ChipGroup(Bedtime.entries, { it in config.bedtime }, { b, on -> edit { c -> c.copy(bedtime = if (on) c.bedtime - b else c.bedtime + b) } }) { b ->
+            b.icon to b.label
         }
+        Spacer(Modifier.height(4.dp))
         SheetGroup {
             ToggleRow("Wake when I unlock", config.wakeOnUnlock, { on -> edit { it.copy(wakeOnUnlock = on) } },
-                icon = Icons.Rounded.LockOpen, description = "Unlocking brings it all back until morning")
+                icon = Icons.Rounded.LockOpen, description = "Ends sleep for the night")
         }
         if (asleep != null) SheetButton("Wake up now", { close { b00m.sleep.wakeNow() } })
         SheetButton("Done", { close() }, ButtonKind.Neutral)
