@@ -7,9 +7,9 @@ runs:
       with:
         distribution: temurin
         java-version: '17'
-    - uses: android-actions/setup-android@v3
     - shell: bash
-      run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;29.0.14206865'
+      run: |
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;29.0.14206865'
     - uses: ruby/setup-ruby@v1
       with:
         ruby-version: '3.2'
