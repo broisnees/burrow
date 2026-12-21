@@ -1,0 +1,32 @@
+Burrow puts you in charge of every app on your phone: which ones reach the internet, which permissions they keep and how much time they take.
+
+PER-APP FIREWALL, NO ROOT NEEDED
+• Block Wi-Fi, mobile data or both for any app.
+• Burrow uses Android's VPN feature locally. Blocked apps are routed into a tunnel that drops their traffic. Every other app keeps its normal connection and never passes through Burrow.
+• Pause an app's internet for 5 minutes, 15 minutes, 1 hour or 8 hours.
+• New app guard can cut the internet for newly installed apps until you allow them.
+• See which connections the firewall blocked for each app.
+• Quick Settings tiles for the firewall and lockdown.
+
+SCHEDULES AND LIMITS
+• Weekly block windows and daily limits per app.
+• Focus cuts the internet for the apps you choose, and with root or Shizuku can also pause or hide them until Focus ends.
+• Sleep turns Wi-Fi, mobile data and Bluetooth off overnight and back on in the morning (needs root or Shizuku).
+
+SCREEN TIME AND DATA USE
+• Screen time and data use per app, from Android's usage statistics, after you grant Usage access.
+
+PERMISSIONS AND SPECIAL ACCESS (ROOT OR SHIZUKU)
+• Turn off runtime permissions such as location, camera, microphone, contacts and files.
+• Turn off special access such as running in the background, drawing over other apps, installing apps and reading the clipboard.
+• Turn off background data, or all networks on supported Android 14+ devices.
+Without root or Shizuku, Burrow opens the system app info page so you can change these yourself.
+
+PRIVATE BY DESIGN
+• Burrow has no internet permission. It cannot send anything off your phone.
+• No accounts, ads, analytics or trackers.
+• Export and import your rules as a file you keep.
+
+Notes
+• Android allows one VPN at a time, so the firewall cannot run next to another VPN app. Root users can switch the firewall to root mode instead.
+• Turn on Always-on VPN for Burrow in system settings so blocks survive reboots.

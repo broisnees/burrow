@@ -1,0 +1,2 @@
+- Updates from Google Play now show in Settings, download in the background and install with one restart.
+- Settings links to the privacy policy.

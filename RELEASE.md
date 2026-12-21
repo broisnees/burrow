@@ -32,7 +32,15 @@
 
 ## Subsequent releases
 
-Once the workflows are on main, open [Actions](https://github.com/panelab/burrow/actions) → **Android release → Run workflow** on main. Leave both checkboxes off for a build only. Download the artifact from the run summary. The Play option creates an internal draft for you to review and roll out in Console. The GitHub option creates a draft with a signed APK. Review it under Releases before publishing. Neither option automatically publishes to production.
+Open [Actions](https://github.com/panelab/burrow/actions) → **Android release → Run workflow** on main, or run `gh workflow run release.yml -R panelab/burrow -f version=0.0.6 -f track=alpha`. Inputs:
+
+- **track**: `none` builds only. `internal` or `alpha` (closed testing) uploads the bundle, mapping file and `fastlane/metadata/android/en-US/changelogs/default.txt` as a draft release on that track. Review and send it from Publishing overview in Play Console.
+- **listing**: pushes the title, descriptions, icon, feature graphic and phone screenshots in `fastlane/metadata/android/en-US`. Edit the files and commit them first.
+- **github**: creates a GitHub draft release with the signed APK. Review it under Releases before publishing.
+
+None of them sends anything to Google for review or publishes to production. Download the build from the run summary in every case. Update `changelogs/default.txt` before each release.
+
+Locally, with the JSON key exported as `PLAY_SERVICE_ACCOUNT_JSON`, run `bundle exec fastlane android play track:alpha` after `package_release`, or `bundle exec fastlane android listing`.
 
 Each new run uses version code 11 plus the workflow run number and defaults to version name 0.0.(run number + 1). Enter an explicit name such as 1.0.0 for a milestone. Continue entering names after changing the version series. Re-running the same run reuses its code. Start a new run for a new upload. Raise the offset if Play already has higher codes.
 

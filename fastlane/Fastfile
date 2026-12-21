@@ -3,6 +3,8 @@ ROOT = File.expand_path("..", __dir__)
 OUTPUT = File.join(ROOT, "app/build/outputs")
 AAB = File.join(OUTPUT, "bundle/release/app-release.aab")
 APK = File.join(OUTPUT, "apk/release/app-release.apk")
+MAPPING = File.join(OUTPUT, "mapping/release/mapping.txt")
+PACKAGE = "app.burrow.android"
 
 platform :android do
   desc "Run JVM tests and compile the debug app"
@@ -21,15 +23,27 @@ platform :android do
     UI.user_error!("Unsigned bundle") unless result.include?("jar verified.")
   end
 
-  desc "Upload the existing signed bundle as an internal testing draft"
-  lane :internal do
+  desc "Upload the signed bundle and its release notes as a draft on a Play track (internal or alpha)"
+  lane :play do |options|
+    track = (options[:track] || ENV["PLAY_TRACK"] || "internal").to_s
+    UI.user_error!("Unknown track #{track}") unless %w[internal alpha].include?(track)
     upload_to_play_store(
-      package_name: "app.burrow.android",
+      package_name: PACKAGE,
       json_key_data: ENV.fetch("PLAY_SERVICE_ACCOUNT_JSON"),
-      aab: AAB, track: "internal", release_status: "draft",
+      aab: AAB, mapping: MAPPING, track: track, release_status: "draft",
       skip_upload_apk: true, skip_upload_metadata: true,
       skip_upload_images: true, skip_upload_screenshots: true,
-      skip_upload_changelogs: true
+      skip_upload_changelogs: false
+    )
+  end
+
+  desc "Push the store listing text, icon, feature graphic and screenshots from fastlane/metadata"
+  lane :listing do
+    upload_to_play_store(
+      package_name: PACKAGE,
+      json_key_data: ENV.fetch("PLAY_SERVICE_ACCOUNT_JSON"),
+      skip_upload_apk: true, skip_upload_aab: true, skip_upload_changelogs: true,
+      sync_image_upload: true
     )
   end
 end

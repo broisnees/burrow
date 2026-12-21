@@ -1,0 +1,1 @@
+Block Wi-Fi and mobile data per app, and control what each app can access.

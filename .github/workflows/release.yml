@@ -5,8 +5,13 @@ on:
       version:
         description: Optional version name like 1.0.0 (default increments the patch number)
         type: string
-      play:
-        description: Upload an internal Google Play draft
+      track:
+        description: Upload the bundle as a Google Play draft on this track
+        type: choice
+        options: [none, internal, alpha]
+        default: none
+      listing:
+        description: Push the store listing from fastlane/metadata to Google Play
         type: boolean
         default: false
       github:
@@ -53,10 +58,15 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/bundle/release/app-release.aab
             app/build/outputs/mapping/release/mapping.txt
-      - if: inputs.play
+      - if: inputs.track != 'none'
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-        run: bundle exec fastlane android internal
+          PLAY_TRACK: ${{ inputs.track }}
+        run: bundle exec fastlane android play
+      - if: inputs.listing
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: bundle exec fastlane android listing
       - if: inputs.github
         env:
           GH_TOKEN: ${{ github.token }}
