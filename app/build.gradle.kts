@@ -111,6 +111,8 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.android.play:app-update-ktx:2.1.0")
+    // Play Core brings Fragment 1.1.0, which breaks registerForActivityResult.
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(composeBom)
