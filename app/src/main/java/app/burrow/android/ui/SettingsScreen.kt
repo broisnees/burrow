@@ -30,6 +30,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.RestartAlt
+import app.burrow.android.data.UpdateState
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Lock
@@ -200,10 +205,45 @@ fun SettingsScreen(
                     RowLayout(Modifier, label = "Burrow ${BuildConfig.VERSION_NAME}",
                         description = "No internet permission, no tracking. Rules stay on this phone.",
                         icon = { RowIcon(Icons.Rounded.Info) }) {}
+                    RowSeparator(66.dp)
+                    UpdateRow(b00m)
+                    RowSeparator(66.dp)
+                    ActionRow("Privacy policy", icon = Icons.Rounded.PrivacyTip, description = "What Burrow keeps on this phone, and what it never collects",
+                        onClick = { open(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))) },
+                        trailing = { RowIcon(Icons.AutoMirrored.Rounded.OpenInNew, t.iconMuted, androidx.compose.ui.graphics.Color.Transparent) })
                 }
             }
         }
     }
+}
+
+private const val PRIVACY_POLICY_URL = "https://burrow-privacy.jotko.workers.dev"
+
+/** Google Play in-app updates: offer, download progress, then one tap to restart into the new version. */
+@Composable
+private fun UpdateRow(b00m: B00mApp) {
+    val state by b00m.updates.state.collectAsStateWithLifecycle()
+    when (val s = state) {
+        UpdateState.Unknown -> ActionRow("Check for updates", icon = Icons.Rounded.SystemUpdate,
+            description = "Updates come through Google Play", onClick = { b00m.updates.check(force = true) })
+        UpdateState.UpToDate -> ActionRow("Up to date", icon = Icons.Rounded.CheckCircle,
+            description = "This is the latest version on Google Play", onClick = { b00m.updates.check(force = true) })
+        is UpdateState.Available -> ActionRow("Update available", icon = Icons.Rounded.SystemUpdate, color = LocalTokens.current.primary,
+            description = "A new version of Burrow is on Google Play", onClick = { b00m.updates.download() },
+            trailing = { Pill("Update") })
+        is UpdateState.Downloading -> ActionRow("Downloading update", icon = Icons.Rounded.Downloading, enabled = false,
+            description = "${(s.progress * 100).toInt()}% · keep using Burrow meanwhile", onClick = {})
+        UpdateState.Ready -> ActionRow("Restart to update", icon = Icons.Rounded.RestartAlt, color = LocalTokens.current.primary,
+            description = "The new version is downloaded", onClick = { b00m.updates.install() },
+            trailing = { Pill("Restart") })
+    }
+}
+
+@Composable
+private fun Pill(text: String) {
+    val t = LocalTokens.current
+    Text(text, style = Type.smMedium, color = t.primary,
+        modifier = Modifier.background(t.primary.copy(alpha = 0.1f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
 /** Header over a run of related sections: bigger and darker than a section title, so the page reads in a few chunks. */
@@ -214,11 +254,7 @@ private fun GroupLabel(text: String) {
 }
 
 @Composable
-private fun AddChip() {
-    val t = LocalTokens.current
-    Text("Add", style = Type.smMedium, color = t.primary,
-        modifier = Modifier.background(t.primary.copy(alpha = 0.1f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp))
-}
+private fun AddChip() = Pill("Add")
 
 @androidx.annotation.RequiresApi(33)
 private fun addTile(context: android.content.Context, bar: android.app.StatusBarManager, label: String, cls: Class<*>, icon: Int) {

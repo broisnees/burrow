@@ -1,5 +1,6 @@
 package app.burrow.android
 
+import app.burrow.android.data.AppUpdates
 import app.burrow.android.data.DataPreference
 import app.burrow.android.data.DnsGuard
 import app.burrow.android.data.FocusLock
@@ -35,6 +36,7 @@ class B00mApp : Application() {
     val dataPreference by lazy { DataPreference(this) }
     val dnsGuard by lazy { DnsGuard(this) }
     val health by lazy { Health(this) }
+    val updates by lazy { AppUpdates(this, scope) }
 
     override fun onCreate() {
         super.onCreate()

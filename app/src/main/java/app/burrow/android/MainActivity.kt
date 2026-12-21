@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.burrow.android.data.ThemeMode
+import app.burrow.android.data.UpdateState
 import app.burrow.android.firewall.FirewallService
 import app.burrow.android.ui.AppDetailScreen
 import app.burrow.android.ui.AppFilter
@@ -78,10 +79,16 @@ class MainActivity : ComponentActivity() {
 
     companion object { const val EXTRA_OPEN_APP = "open_app" }
 
+    /** Hosts Google Play's update screens; the result only matters when an immediate update is declined. */
+    private val updateFlow = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        b00m.updates.onFlowResult(result.resultCode == RESULT_OK, b00m.updates.lastFlowImmediate)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) intent?.getStringExtra(EXTRA_OPEN_APP)?.let { openRequest.value = it }
         b00m.apps // Start indexing only when a UI is requested.
+        b00m.updates.launcher = updateFlow
         b00m.scope.launch {
             b00m.shell.autoConnectRoot()
             b00m.reapplySensorBlocks()
@@ -130,11 +137,17 @@ class MainActivity : ComponentActivity() {
     private fun labelOf(pkg: String) =
         runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
 
+    override fun onDestroy() {
+        if (b00m.updates.launcher === updateFlow) b00m.updates.launcher = null
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         b00m.shell.recheck()
         b00m.prefs.reevaluate()
         b00m.reapplySensorBlocks()
+        b00m.updates.check()
         // The process may have been killed; bring enforcement back if the user left it on.
         if (b00m.prefs.engine.value == FirewallEngine.Vpn &&
             b00m.prefs.firewallEnabled.value && !FirewallService.active.value && VpnService.prepare(this) == null) {
@@ -227,6 +240,7 @@ class MainActivity : ComponentActivity() {
         val onData: (String, Boolean) -> Unit = { pkg, blocked -> prefs.setDataBlocked(pkg, blocked) }
         val access = if (root == RootState.Granted) ShizukuState.Ready else shizuku
         val blocked by BlockLog.stats.collectAsStateWithLifecycle()
+        val update by b00m.updates.state.collectAsStateWithLifecycle()
 
         AnimatedContent(
             modifier = Modifier.fillMaxSize().background(LocalTokens.current.chrome),
@@ -287,7 +301,8 @@ class MainActivity : ComponentActivity() {
                         TabItem(Tab.Apps, "Apps", Icons.Rounded.Apps),
                         TabItem(Tab.Usage, "Usage", Icons.Rounded.HourglassBottom),
                         TabItem(Tab.Activity, "Activity", Icons.Rounded.Timeline, badge = if (blocked.total > 0 && tab != Tab.Activity) 1 else 0),
-                        TabItem(Tab.Settings, "Settings", Icons.Rounded.Settings),
+                        TabItem(Tab.Settings, "Settings", Icons.Rounded.Settings,
+                            badge = if ((update is UpdateState.Available || update is UpdateState.Ready) && tab != Tab.Settings) 1 else 0),
                     ),
                     tab,
                 ) { picked ->
