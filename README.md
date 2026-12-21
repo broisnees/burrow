@@ -32,12 +32,12 @@ With the firewall active, open an internet-enabled app in Burrow and choose **Pa
 ## Build
 
 ```sh
-./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
+./gradlew assembleDebug          # locally installable debug APK
 ./gradlew testDebugUnitTest      # unit tests
 ./gradlew connectedBenchmarkAndroidTest   # perf tests on a connected device; results in logcat tag B00M_PERF
 ```
 
-Needs JDK 17 and Android SDK 35 with Build Tools 35.0.0 and a side-by-side NDK installation. The release APK is signed with the debug key so it installs directly. Use your own key before you publish it.
+Needs JDK 17 and Android SDK 36 with Build Tools 35.0.0 and a side-by-side NDK installation. Release signing requires the upload key. See [Publishing Burrow](RELEASE.md) for Fastlane, GitHub Actions and Google Play setup.
 
 ## Design
 

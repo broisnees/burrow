@@ -1,0 +1,66 @@
+name: Android release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional version name like 1.0.0 (default increments the patch number)
+        type: string
+      play:
+        description: Upload an internal Google Play draft
+        type: boolean
+        default: false
+      github:
+        description: Create a GitHub draft release with the APK
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency: android-release
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/android
+      - name: Set version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=${VERSION:-0.0.$((GITHUB_RUN_NUMBER + 1))}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "BURROW_VERSION_NAME=$version" >> "$GITHUB_ENV"
+          echo "BURROW_VERSION_CODE=$((11 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Sign and verify
+        env:
+          STORE: ${{ secrets.BURROW_KEYSTORE_BASE64 }}
+          BURROW_STORE_PASSWORD: ${{ secrets.BURROW_STORE_PASSWORD }}
+        run: |
+          umask 077
+          export BURROW_STORE_FILE="$RUNNER_TEMP/upload.p12"
+          trap 'rm -f "$BURROW_STORE_FILE"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$BURROW_STORE_FILE"
+          unset STORE
+          bundle exec fastlane android package_release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burrow-${{ env.BURROW_VERSION_NAME }}-${{ env.BURROW_VERSION_CODE }}
+          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
+            app/build/outputs/mapping/release/mapping.txt
+      - if: inputs.play
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: bundle exec fastlane android internal
+      - if: inputs.github
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$BURROW_VERSION_NAME" --draft --target "$GITHUB_SHA" \
+            --title "Burrow $BURROW_VERSION_NAME" --generate-notes \
+            "app/build/outputs/apk/release/app-release.apk#Burrow $BURROW_VERSION_NAME"

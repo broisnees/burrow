@@ -1,0 +1,35 @@
+default_platform(:android)
+ROOT = File.expand_path("..", __dir__)
+OUTPUT = File.join(ROOT, "app/build/outputs")
+AAB = File.join(OUTPUT, "bundle/release/app-release.aab")
+APK = File.join(OUTPUT, "apk/release/app-release.apk")
+
+platform :android do
+  desc "Run JVM tests and compile the debug app"
+  lane :ci do
+    gradle(task: "testDebugUnitTest assembleDebug")
+  end
+
+  desc "Test, build and verify a signed APK and Play bundle"
+  lane :package_release do
+    %w[BURROW_STORE_FILE BURROW_STORE_PASSWORD].each do |name|
+      UI.user_error!("Missing #{name}") if ENV[name].to_s.empty?
+    end
+    gradle(task: "testDebugUnitTest assembleRelease bundleRelease")
+    sh(File.join(ENV.fetch("ANDROID_HOME"), "build-tools/35.0.0/apksigner"), "verify", APK)
+    result = sh("jarsigner", "-verify", "-J-Duser.language=en", AAB)
+    UI.user_error!("Unsigned bundle") unless result.include?("jar verified.")
+  end
+
+  desc "Upload the existing signed bundle as an internal testing draft"
+  lane :internal do
+    upload_to_play_store(
+      package_name: "com.b00m.guard",
+      json_key_data: ENV.fetch("PLAY_SERVICE_ACCOUNT_JSON"),
+      aab: AAB, track: "internal", release_status: "draft",
+      skip_upload_apk: true, skip_upload_metadata: true,
+      skip_upload_images: true, skip_upload_screenshots: true,
+      skip_upload_changelogs: true
+    )
+  end
+end

@@ -107,7 +107,7 @@ class Health(private val app: B00mApp) {
         }
         val r = app.prefs.rules.value
         val timed = app.sleep.config.value.enabled || r.schedules.isNotEmpty() || r.pauses.isNotEmpty()
-        if (timed && Build.VERSION.SDK_INT in 31..32 && !app.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
+        if (timed && Build.VERSION.SDK_INT >= 31 && !app.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
             add(Issue("alarms", "Schedules may run late", "Android won't let Burrow set exact alarms.", "Allow", Fix.ExactAlarms, false))
         }
         val running = timed || app.prefs.firewallEnabled.value

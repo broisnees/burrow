@@ -12,3 +12,10 @@ captures/
 keystore.properties
 .env
 .env.*
+
+.bundle/
+vendor/bundle/
+fastlane/report.xml
+fastlane/README.md
+play-service-account*.json
+*.p12

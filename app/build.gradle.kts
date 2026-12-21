@@ -4,32 +4,44 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val uploadStore = System.getenv("BURROW_STORE_FILE")
+val uploadPassword = System.getenv("BURROW_STORE_PASSWORD")
+
 android {
     namespace = "com.b00m.guard"
-    compileSdk = 35
+    compileSdk = 36
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.b00m.guard"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 11
-        versionName = "0.0.1"
+        targetSdk = 36
+        versionCode = System.getenv("BURROW_VERSION_CODE")?.toInt() ?: 11
+        versionName = System.getenv("BURROW_VERSION_NAME") ?: "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // Perf tests run against an optimized, non-debuggable build so numbers match what users get.
     testBuildType = "benchmark"
+
+    signingConfigs {
+        if (uploadStore != null) create("upload") {
+            storeFile = file(uploadStore)
+            storePassword = requireNotNull(uploadPassword)
+            keyAlias = "upload"
+            keyPassword = uploadPassword
+        }
+    }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the release APK installs directly; swap in your own key to publish.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("upload")
         }
         create("benchmark") {
             initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             isShrinkResources = false
             isDebuggable = false
