@@ -24,7 +24,7 @@ platform :android do
   desc "Upload the existing signed bundle as an internal testing draft"
   lane :internal do
     upload_to_play_store(
-      package_name: "com.b00m.guard",
+      package_name: "app.burrow.android",
       json_key_data: ENV.fetch("PLAY_SERVICE_ACCOUNT_JSON"),
       aab: AAB, track: "internal", release_status: "draft",
       skip_upload_apk: true, skip_upload_metadata: true,

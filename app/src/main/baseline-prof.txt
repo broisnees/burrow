@@ -1,7 +1,7 @@
 # Compiled ahead of time on install, so a sideloaded APK scrolls at full speed from the first launch
 # instead of running Burrow's code in the interpreter. Compose and AndroidX ship their own rules.
-HSPLcom/b00m/guard/**->**(**)**
-Lcom/b00m/guard/**;
+HSPLapp/burrow/android/**->**(**)**
+Lapp/burrow/android/**;
 # The UI runs through these on every frame; their bundled profiles miss paths Burrow uses
 # (sheets, segmented controls, custom layouts), which then ran interpreted while scrolling.
 HSPLandroidx/compose/**->**(**)**

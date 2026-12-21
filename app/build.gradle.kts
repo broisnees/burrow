@@ -8,12 +8,12 @@ val uploadStore = System.getenv("BURROW_STORE_FILE")
 val uploadPassword = System.getenv("BURROW_STORE_PASSWORD")
 
 android {
-    namespace = "com.b00m.guard"
+    namespace = "app.burrow.android"
     compileSdk = 36
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.b00m.guard"
+        applicationId = "app.burrow.android"
         minSdk = 26
         targetSdk = 36
         versionCode = System.getenv("BURROW_VERSION_CODE")?.toInt() ?: 11
